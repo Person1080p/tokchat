@@ -14,6 +14,11 @@ struct RootView: View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 WebViewHost(webView: model.web.webView)
+                if let snap = model.launchSnapshot {
+                    LaunchSnapshotView(image: snap)
+                        .onTapGesture { model.launchSnapshot = nil }
+                        .transition(.opacity)
+                }
                 if model.isLoading && model.progress < 1 {
                     ProgressView(value: model.progress)
                         .progressViewStyle(.linear)
@@ -77,6 +82,18 @@ struct RootView: View {
             keyboardUp = false
         }
         .task { model.start() }
+        .task {
+            // The saved chat list stays up until the live one is drawn (or something else is on screen).
+            guard model.launchSnapshot != nil else { return }
+            for _ in 0..<48 {
+                try? await Task.sleep(for: .milliseconds(250))
+                if model.listReady || model.chatOpen || model.playing != nil || model.loadError != nil { break }
+                // Another page (the login page when signed out, a profile from a link) has loaded instead.
+                if !model.onMessages && !model.isLoading && model.web.webView.url != nil { break }
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+            withAnimation(.easeOut(duration: 0.25)) { model.launchSnapshot = nil }
+        }
     }
 }
 
@@ -154,6 +171,25 @@ struct PopupSheet: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                 }
         }
+    }
+}
+struct LaunchSnapshotView: View {
+    let image: UIImage
+    var body: some View {
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFill()
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .clipped()
+            .overlay(alignment: .top) {
+                Label("Updating", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.top, 10)
+            }
+            .contentShape(Rectangle())
+            .accessibilityLabel("Chats, updating")
     }
 }
 #endif

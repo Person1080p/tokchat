@@ -16,6 +16,11 @@ Linked videos play one at a time, and the For You page can't be opened, so there
   frozen and replaced by messages. TikTok's own video pages (which scroll to the next video) are never shown either.
   Videos always go to the single-video player.
 - **Find**: search people to message, or paste a TikTok link to watch it.
+- **Fast start**: the chat list is saved as a picture whenever it's on screen, and shown the moment the app opens
+  ("Updating") until TikTok's page has drawn the live list.
+- **Remembered names and pictures**: TikTok's page draws chat rows before it knows who they're with (it only learns
+  that when a chat is opened). TokChat remembers each conversation's name and a 96px copy of the picture (in the
+  page's localStorage) and fills them into rows that are still blank.
 - **Reply from a video**: a video opened from a chat says "Swipe up to reply to <name>". Swipe up on the video (or
   that strip), type, and send: the reply goes to that chat, quoting the message with the video.
 - **Message notifications** (local, no push server): new messages are noticed in the chat list right away while the

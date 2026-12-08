@@ -95,6 +95,28 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
     }
     #endif
 
+    // MARK: Launch snapshot
+
+    private var snapshotTask: Task<Void, Never>?
+
+    /// Pictures the chat list a moment after it settles (only while it's what the screen shows).
+    private func scheduleSnapshot() {
+        snapshotTask?.cancel()
+        snapshotTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let self, !Task.isCancelled, let m = self.model, m.listReady, !m.chatOpen,
+                  m.playing == nil, m.popup == nil, !m.showSettings, UIApplication.shared.applicationState != .background,
+                  self.webView.window != nil else { return }
+            do {
+                let image = try await self.webView.takeSnapshot(configuration: nil)
+                ListSnapshot.save(image)
+                log.info("chat list snapshot saved")
+            } catch {
+                log.error("chat list snapshot failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
     // MARK: Settings
 
     func installScripts() {
@@ -340,9 +362,12 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
                 return Conversation(id: id, name: d["name"] as? String ?? "", preview: d["preview"] as? String ?? "")
             }
             ChatWatcher.shared.update(items)
+            if model?.listReady == true { scheduleSnapshot() }
         case "state":
             model?.onMessages = body["messages"] as? Bool ?? false
             model?.chatOpen = body["chatOpen"] as? Bool ?? false
+            model?.listReady = body["listReady"] as? Bool ?? false
+            if model?.listReady == true { scheduleSnapshot() }
         default:
             break
         }

@@ -16,6 +16,10 @@ final class AppModel {
     var progress: Double = 0
     var onMessages = false
     var chatOpen = false
+    /// The chat list is on screen with names (TikTok's or remembered ones).
+    var listReady = false
+    /// The chat list as it last looked, shown at launch until the live page has drawn it.
+    var launchSnapshot: UIImage? = ListSnapshot.load()
     var loadError: String?
 
     var playing: PlayingVideo?
@@ -131,6 +135,8 @@ final class AppModel {
         let store = WKWebsiteDataStore.default()
         let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
         await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records)
+        ListSnapshot.remove()
+        launchSnapshot = nil
         web.load(Router.loginURL)
     }
 }
@@ -196,6 +202,24 @@ final class Settings {
         get { d.object(forKey: "layoutFixes") as? Bool ?? true }
         set { d.set(newValue, forKey: "layoutFixes") }
     }
+}
+
+/// A picture of the chat list, saved whenever it's on screen and complete, so the next launch can show it at once
+/// while TikTok's page loads (a cold start of the page takes several seconds).
+@MainActor
+enum ListSnapshot {
+    static var url: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("chat-list.jpg")
+    }
+    static func load() -> UIImage? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return UIImage(data: data, scale: UIScreen.main.scale)
+    }
+    static func save(_ image: UIImage) {
+        guard let data = image.jpegData(compressionQuality: 0.6) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+    static func remove() { try? FileManager.default.removeItem(at: url) }
 }
 
 enum AppInfo {

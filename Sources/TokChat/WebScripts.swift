@@ -45,6 +45,14 @@ enum WebScripts {
     [data-e2e="nav-more-menu"], [data-e2e="nav-short-drama"], [data-e2e="nav-activity"], [data-e2e="nav-messages"],
     [data-tc="side"] { display: none !important; }
 
+    /* Names and pictures TokChat remembered, for chat rows TikTok renders before it has loaded who they are. */
+    [data-tc-name]::before { content: attr(data-tc-name); }
+    [data-e2e="dm-new-conversation-avatar"][data-tc-avt] { position: relative; }
+    [data-tc-avt]::after {
+      content: ""; position: absolute; inset: 0; border-radius: 50%; z-index: 2; pointer-events: none;
+      background: var(--tc-avt) center / cover no-repeat;
+    }
+
     /* A feed page that got through: hide it, no scrolling, while the app redirects. */
     html.tc-feed, html.tc-feed body { overflow: hidden !important; touch-action: none !important; overscroll-behavior: none !important; }
     html.tc-feed body > * { visibility: hidden !important; }
@@ -132,7 +140,8 @@ enum WebScripts {
       let lastState = '';
       function sendState() {
         const s = { type: 'state', messages: onMessages(), chatOpen: root.classList.contains('tc-chat-open'),
-                    singlePane: !!document.querySelector('[data-tc="pane"]') };
+                    singlePane: !!document.querySelector('[data-tc="pane"]'),
+                    listReady: onMessages() && !root.classList.contains('tc-chat-open') && listReady() };
         const key = JSON.stringify(s);
         if (key !== lastState) { lastState = key; post(s); }
       }
@@ -209,7 +218,7 @@ enum WebScripts {
         root.classList.toggle('tc-narrow', narrow());
         const msg = onMessages();
         root.classList.toggle('tc-hide-nav', !msg);
-        if (msg) { layoutMessages(); sendConversations(); }
+        if (msg) { layoutMessages(); fillPeople(); sendConversations(); }
         else { applyMarks(new Map(), new Set()); root.classList.remove('tc-msg', 'tc-chat-open'); tapped = false; listForced = false; }
         sendState();
       }
@@ -222,6 +231,8 @@ enum WebScripts {
         const menu = t.closest('button, [role="button"], [aria-haspopup], [class*="More"], [class*="Menu"]');
         if (menu && list.contains(menu) && menu !== list) return;
         listForced = false; tapped = true;
+        const row = t.closest('[data-e2e="dm-new-conversation-item"]');
+        if (row) openConvId = row.id;
         schedule();
       }, true);
 
@@ -276,9 +287,85 @@ enum WebScripts {
       function openConversation(id) {
         const row = id && document.getElementById(id);
         if (!row) return false;
+        openConvId = id;
         row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
         return true;
       }
+      // Who each conversation is with (name + a 96px copy of the picture), kept in this origin's localStorage.
+      // On a fresh load TikTok draws the chat rows before it knows who they are (and only learns it when a chat is
+      // opened), so remembered names and pictures are filled into rows that are still blank.
+      const PEOPLE_KEY = 'tokchat.people.v1';
+      let people = {};
+      try { people = JSON.parse(localStorage.getItem(PEOPLE_KEY) || '{}') || {}; } catch (e) {}
+      let saveTimer = 0;
+      const savePeople = () => {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => {
+          const ids = Object.keys(people);
+          if (ids.length > 300) ids.sort((a, b) => (people[a].at || 0) - (people[b].at || 0)).slice(0, ids.length - 300).forEach((k) => delete people[k]);
+          try { localStorage.setItem(PEOPLE_KEY, JSON.stringify(people)); } catch (e) {}
+        }, 800);
+      };
+      const loadingAvatar = new Set();
+      async function avatarCopy(src) {
+        const r = await fetch(src, { mode: 'cors', credentials: 'omit' });
+        if (!r.ok) throw new Error('avatar ' + r.status);
+        const bmp = await createImageBitmap(await r.blob());
+        const c = document.createElement('canvas'); c.width = c.height = 96;
+        const side = Math.min(bmp.width, bmp.height);
+        c.getContext('2d').drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 96, 96);
+        return c.toDataURL('image/jpeg', 0.82);
+      }
+      const realAvatar = (el) => {
+        const img = el && el.querySelector('img');
+        return img && /^https:/.test(img.currentSrc || img.src) && img.naturalWidth > 0 ? (img.currentSrc || img.src) : '';
+      };
+      function remember(id, name, src) {
+        if (!id) return;
+        const p = people[id] || (people[id] = {});
+        if (name && p.name !== name) { p.name = name; p.at = Date.now(); savePeople(); }
+        if (src && p.src !== src && !loadingAvatar.has(id)) {
+          loadingAvatar.add(id);
+          avatarCopy(src).then((d) => { p.avatar = d; p.src = src; p.at = Date.now(); savePeople(); fillPeople(); })
+            .catch(() => {}).finally(() => loadingAvatar.delete(id));
+        }
+      }
+      let openConvId = '';
+      const textOf = (el) => (el ? (el.textContent || '').trim() : '');
+      function fillPeople() {
+        for (const row of document.querySelectorAll('[data-e2e="dm-new-conversation-item"]')) {
+          const id = row.id, p = people[id] || {};
+          const nameEl = row.querySelector('[data-e2e="dm-new-conversation-nickname"]');
+          const avEl = row.querySelector('[data-e2e="dm-new-conversation-avatar"]');
+          const name = textOf(nameEl), src = realAvatar(avEl);
+          if (name || src) remember(id, name, src);
+          if (nameEl) {
+            const want = !name && p.name ? p.name : null;
+            if (want) { if (nameEl.getAttribute('data-tc-name') !== want) nameEl.setAttribute('data-tc-name', want); }
+            else if (nameEl.hasAttribute('data-tc-name')) nameEl.removeAttribute('data-tc-name');
+          }
+          if (avEl) {
+            const want = !src && p.avatar ? 'url("' + p.avatar + '")' : null;
+            if (want) {
+              if (!avEl.hasAttribute('data-tc-avt')) avEl.setAttribute('data-tc-avt', '');
+              if (avEl.style.getPropertyValue('--tc-avt') !== want) avEl.style.setProperty('--tc-avt', want);
+            } else if (avEl.hasAttribute('data-tc-avt')) { avEl.removeAttribute('data-tc-avt'); avEl.style.removeProperty('--tc-avt'); }
+          }
+        }
+        // An open chat's header names who it's with: learned for the row that was tapped to open it.
+        if (openConvId && root.classList.contains('tc-chat-open')) {
+          const hn = textOf(document.querySelector('[data-e2e="dm-new-chat-nickname"]'));
+          const ha = realAvatar(document.querySelector('[data-e2e="top-chat-avatar"]'));
+          if (hn || ha) remember(openConvId, hn, ha);
+        }
+      }
+      // Rows that show who they're with, real or remembered (the chat list is ready to be pictured).
+      const listReady = () => {
+        const rows = [...document.querySelectorAll('[data-e2e="dm-new-conversation-item"]')];
+        return rows.length > 0 && rows.some((r) => textOf(r.querySelector('[data-e2e="dm-new-conversation-nickname"]')) ||
+          r.querySelector('[data-tc-name]'));
+      };
+
       // The conversation list, for message notifications: id, name, last-message line and time of each row shown.
       let lastConvs = '';
       function sendConversations() {
@@ -296,7 +383,7 @@ enum WebScripts {
           const parts = texts(row);
           if (name && parts[0] === texts(nameEl)[0]) parts.splice(0, texts(nameEl).length);
           if (parts.length > 1) parts.pop();  // the time ("08:10", "11/24/2026"), which also changes by itself
-          return { id: row.id || name, name, preview: parts.join(' ') };
+          return { id: row.id || name, name: name || (people[row.id] || {}).name || '', preview: parts.join(' ') };
         }).filter((c) => c.id);
         const key = JSON.stringify(items);
         if (key === lastConvs) return;
@@ -359,6 +446,7 @@ enum WebScripts {
         out.push('viewport ' + innerWidth + 'x' + innerHeight + ' dpr ' + devicePixelRatio + ' cfg ' + JSON.stringify(cfg));
         out.push('classes ' + root.className);
         const L = findList(), C = findChat();
+        out.push('remembered people ' + Object.keys(people).length + ' (' + Object.values(people).filter((p) => p.avatar).length + ' with pictures)');
         out.push('anchors list ' + (L ? (L.getAttribute('data-e2e') || 'chat-list-item parent') : 'none') + ' chat ' + (C ? 'yes' : 'none') +
           ' composer ' + hasComposer(C) + ' tapped ' + tapped + ' listForced ' + listForced +
           ' marks ' + [...document.querySelectorAll('[data-tc]')].map((e) => e.getAttribute('data-tc')).join(','));
