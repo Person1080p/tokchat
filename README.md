@@ -53,5 +53,7 @@ updates install in place (the bundle id is `com.tokchat.app`, and every build nu
 ./scripts/mac-sim-run.sh --os 27.0 --url https://www.tiktok.com/@scout2015/video/6718335390845095173
 ```
 Screenshots land in `.sim-shots/<os>/` (gitignored). Links are passed as the `-tcOpenURL` launch argument.
+Simulator builds also run `Documents/tc-eval.js` from the app's data container in the page (an async function body)
+and write the result to `Documents/tc-eval.out`, for inspecting a signed-in page from the host.
 
 `scripts/make-icon.py` draws `Resources/AppIcon.png` (pure Python).

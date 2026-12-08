@@ -46,6 +46,9 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         #endif
         config.userContentController.add(WeakScriptHandler(self), name: "tokchat")
         installScripts()
+        #if targetEnvironment(simulator)
+        startDebugBridge()
+        #endif
 
         webView.publisher(for: \.url)
             .receive(on: RunLoop.main)
@@ -64,6 +67,29 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
             .sink { [weak self] v in self?.model?.isLoading = v }
             .store(in: &bag)
     }
+
+    #if targetEnvironment(simulator)
+    /// Simulator only: runs Documents/tc-eval.js in the page (as an async function body) and writes the result,
+    /// or the error, to Documents/tc-eval.out. Lets scripts on the host inspect a signed-in page.
+    private func startDebugBridge() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let inFile = docs.appendingPathComponent("tc-eval.js"), outFile = docs.appendingPathComponent("tc-eval.out")
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let js = try? String(contentsOf: inFile, encoding: .utf8) else { return }
+                try? FileManager.default.removeItem(at: inFile)
+                self.webView.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { result in
+                    let text: String
+                    switch result {
+                    case .success(let v): text = "\(v)"
+                    case .failure(let e): text = "ERROR \(e)"
+                    }
+                    try? text.write(to: outFile, atomically: true, encoding: .utf8)
+                }
+            }
+        }
+    }
+    #endif
 
     // MARK: Settings
 
