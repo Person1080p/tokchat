@@ -1,0 +1,57 @@
+# TokChat
+
+An iOS app for TikTok messages without the feed. You sign in with your TikTok account and get your chats.
+Linked videos play one at a time, and the For You page can't be opened, so there's nothing to scroll.
+
+## What it does
+- **TikTok login**: TikTok's own login page (QR code, phone/email/username, Facebook/Google/Apple). Sign-in popups
+  open in a sheet. Cookies persist, so you stay signed in.
+- **Chats**: TikTok's messages page (tiktok.com/messages), so whatever TikTok's web messages support works here. In the phone layout the desktop page becomes
+  single-pane: the chat list, or one open chat. **Chats** in the bottom bar goes back to the list.
+- **Linked videos**: any video or photo link (in a chat, on a profile, a pasted `vm.tiktok.com/…` short link) opens
+  in a sheet with TikTok's official embed player (`/player/v1/<id>?rel=0`). It plays one video with sound, with no
+  next video and no related videos at the end. Share or copy the link from the sheet.
+- **No feed scrolling**: For You (`/`, `/foryou`), Following, Friends, Explore and LIVE are blocked. Links to them
+  do nothing ("For You is off"), their menu entries are hidden, and any feed page that loads anyway is hidden,
+  frozen and replaced by messages. TikTok's own video pages (which scroll to the next video) are never shown either.
+  Videos always go to the single-video player.
+- **Find**: search people to message, or paste a TikTok link to watch it.
+- `tokchat://open?url=<encoded TikTok link>` and `tokchat://messages` open the app (e.g. from Shortcuts).
+
+## How it works
+| file | role |
+|---|---|
+| `Sources/TokChatCore/Router.swift` | Foundation-only URL routing: feed / video / short link / messages / auth / external. Unit-tested on Linux. |
+| `Sources/TokChat/WebController.swift` | The one WKWebView. Cancels feed + video navigations, watches `webView.url` for in-page (pushState) changes, resolves short links, opens sign-in popups, sends other sites to Safari. Uses a desktop Safari user agent because TikTok only serves messages to desktop browsers. |
+| `Sources/TokChat/WebScripts.swift` | Injected JS/CSS: catches feed/video link taps before TikTok's router, hides feed nav entries, freezes feed pages, adds a device-width viewport, single-pane messages, `__tokchat.diag()` |
+| `Sources/TokChat/VideoPlayer.swift` | The single-video sheet (embed player; the older `/embed/v2` view from the ⋯ menu if one won't play) |
+| `Sources/TokChat/RootView.swift`, `SettingsView.swift`, `AppModel.swift` | SwiftUI shell: bottom bar, toasts, alerts, settings |
+
+**Settings**: site layout (Phone / Desktop zoomed out), single-pane chats on/off, sign out (clears TikTok's data),
+**Copy page diagnostics** (the messages page's layout outline, with no message text, used to tune the single-pane CSS after a TikTok redesign).
+
+**Not possible in a web wrapper**: push notifications for new messages (open the app to see them) and voice/video calls.
+
+## Build and install (same workflow as YTP)
+Built on Linux with xtool + Swift 6.4.3 (swiftly) + the Darwin SDK. The IPA is unsigned: **KravaSign signs it on the phone.**
+
+```
+./scripts/check.sh            # #if os(iOS) guard, swift build, swift test (TokChatCore)
+./scripts/check.sh --ios      # + the IPA → xtool/TokChat.ipa
+./scripts/package-ipa.sh      # xtool dev build --ipa -c release, then stamp 1.0.<commit count> into Info.plist
+./scripts/release-ipa.sh      # build + GitHub release ios-v1.0.N with TokChat-1.0.N.ipa and TokChat.ipa
+```
+Never use `xtool dev build --sign` or `xtool setup`. After a toolchain change, `rm -rf .build xtool` first.
+
+Newest build, always: `https://github.com/Person1080p/tokchat/releases/latest/download/TokChat.ipa`.
+Add that URL in KravaSign, or download the IPA and import it, then sign with the same certificate each time so
+updates install in place (the bundle id is `com.tokchat.app`, and every build number is higher than the last).
+
+### Mac mini (simulator)
+```
+./scripts/mac-sim-build.sh                       # sync to mac:~/tokchat-ci, xcodebuild for the simulator, link TokChat.app
+./scripts/mac-sim-run.sh --os 27.0 --url https://www.tiktok.com/@scout2015/video/6718335390845095173
+```
+Screenshots land in `.sim-shots/<os>/` (gitignored). Links are passed as the `-tcOpenURL` launch argument.
+
+`scripts/make-icon.py` draws `Resources/AppIcon.png` (pure Python).

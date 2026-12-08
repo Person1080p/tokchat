@@ -1,0 +1,5 @@
+version: 1
+bundleID: com.tokchat.app
+product: TokChat
+infoPath: Info.plist
+iconPath: Resources/AppIcon.png

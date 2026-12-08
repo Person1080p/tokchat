@@ -1,0 +1,11 @@
+.DS_Store
+/.build
+/Packages
+/xtool
+*.ipa
+xcuserdata/
+DerivedData/
+.swiftpm/
+.build-*/
+__pycache__/
+.sim-shots/
