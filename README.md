@@ -16,6 +16,9 @@ Linked videos play one at a time, and the For You page can't be opened, so there
   frozen and replaced by messages. TikTok's own video pages (which scroll to the next video) are never shown either.
   Videos always go to the single-video player.
 - **Find**: search people to message, or paste a TikTok link to watch it.
+- **Comments**: the player's comment button opens the video's comments (and replies) in a native sheet, read from
+  TikTok's comment API. Nothing in the player opens the TikTok app: its invisible "open in app" overlays are caught,
+  and if the player fails it retries once instead of showing TikTok's carousel of other videos.
 - **Fast start**: the chat list is saved as a picture whenever it's on screen, and shown the moment the app opens
   ("Updating") until TikTok's page has drawn the live list.
 - **Remembered names and pictures**: TikTok's page draws chat rows before it knows who they're with (it only learns
@@ -34,7 +37,8 @@ Linked videos play one at a time, and the For You page can't be opened, so there
 | `Sources/TokChatCore/Router.swift` | Foundation-only URL routing: feed / video / short link / messages / auth / external. Unit-tested on Linux. |
 | `Sources/TokChat/WebController.swift` | The one WKWebView. Cancels feed + video navigations, watches `webView.url` for in-page (pushState) changes, resolves short links, opens sign-in popups, sends other sites to Safari. Uses a desktop Safari user agent because TikTok only serves messages to desktop browsers. |
 | `Sources/TokChat/WebScripts.swift` | Injected JS/CSS: catches feed/video link taps before TikTok's router, hides feed nav entries, freezes feed pages, adds a device-width viewport, single-pane messages, `__tokchat.diag()` |
-| `Sources/TokChat/VideoPlayer.swift` | The single-video sheet (embed player; the older `/embed/v2` view from the ⋯ menu if one won't play) |
+| `Sources/TokChat/VideoPlayer.swift` | The single-video sheet (embed player framed in an iframe; the older `/embed/v2` view from the ⋯ menu), swipe-up reply, frame guard |
+| `Sources/TokChat/CommentsView.swift` | Native comments sheet (TikTok comment API through the main web view) |
 | `Sources/TokChat/ChatWatcher.swift` | Message notifications: compares chat-list snapshots from the page, background task + BGAppRefresh |
 | `Sources/TokChat/RootView.swift`, `SettingsView.swift`, `AppModel.swift` | SwiftUI shell: bottom bar, toasts, alerts, settings |
 

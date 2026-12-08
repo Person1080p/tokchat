@@ -12,6 +12,9 @@ struct VideoPlayerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var useEmbed: Bool
     @State private var replying = false
+    @State private var playerFailed = false
+    @State private var showComments = false
+    @State private var attempt = 0
     @State private var replyText = ""
     @FocusState private var replyFocused: Bool
 
@@ -40,6 +43,23 @@ struct VideoPlayerSheet: View {
         Task {
             try? await Task.sleep(for: .milliseconds(450))
             await model.sendReply(text, quote: reply.quoted)
+        }
+    }
+
+    /// A tap on one of the player's own buttons (see PlayerWebView.frameGuard).
+    private func handlePlayerTap(_ action: String, _ href: URL?) {
+        switch action {
+        case "comments": showComments = true
+        case "share":
+            UIPasteboard.general.url = video.shareURL
+            model.toast("Link copied")
+        case "like": model.toast("Liking isn't available in the player")
+        case "profile":
+            if let href {
+                dismiss()
+                Task { try? await Task.sleep(for: .milliseconds(450)); model.web.open(href) }
+            }
+        default: break
         }
     }
 
@@ -88,7 +108,8 @@ struct VideoPlayerSheet: View {
 
     var body: some View {
         NavigationStack {
-            PlayerWebView(url: useEmbed ? video.embedURL : video.playerURL, onSwipeUp: swipeAction) { url in
+            PlayerWebView(url: useEmbed ? video.embedURL : video.playerURL, onSwipeUp: swipeAction,
+                          onFailed: { playerFailed = true }, onAction: handlePlayerTap) { url in
                 // A tap on a creator, sound or "watch on TikTok" link: close and route it in the main view.
                 dismiss()
                 Task {
@@ -96,7 +117,23 @@ struct VideoPlayerSheet: View {
                     model.web.open(url)
                 }
             }
-            .id(useEmbed)
+            .id("\(useEmbed)-\(attempt)")
+            .overlay {
+                if playerFailed {
+                    ContentUnavailableView {
+                        Label("Couldn't play this video", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text("TikTok's player didn't load it. Try again in a moment.")
+                    } actions: {
+                        Button("Try again") { playerFailed = false; attempt += 1 }
+                            .buttonStyle(.borderedProminent)
+                        Button(useEmbed ? "Use the video player" : "Use the embed view") {
+                            playerFailed = false; useEmbed.toggle()
+                        }
+                    }
+                    .background(Color.black)
+                }
+            }
             .ignoresSafeArea(edges: replying ? Edge.Set() : Edge.Set.bottom)
             .overlay(alignment: .bottom) { if !replying { replyBar } }
             .safeAreaInset(edge: .bottom, spacing: 0) { if replying { replyBar } }
@@ -133,15 +170,67 @@ struct VideoPlayerSheet: View {
             }
         }
         .presentationBackground(.black)
+        .sheet(isPresented: $showComments) { CommentsSheet(videoID: video.id) }
     }
 }
 
 struct PlayerWebView: UIViewRepresentable {
     let url: URL
     var onSwipeUp: (@MainActor () -> Void)?
+    var onFailed: (@MainActor () -> Void)?
+    var onAction: (@MainActor (String, URL?) -> Void)?
     let onOpen: @MainActor (URL) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onOpen: onOpen) }
+
+    /// Runs in the player's frame. When TikTok's player fails it shows a carousel of other creators' videos (a feed
+    /// by another name): links to any video but this one are hidden, and the failure is reported so the app can retry.
+    static let frameGuard = #"""
+    (() => {
+      if (!/^\/(player|embed)\//.test(location.pathname)) return;
+      const id = (location.pathname.match(/(\d{8,})/) || [])[1];
+      let reported = false;
+      const otherVideo = (a) => {
+        const h = decodeURIComponent(decodeURIComponent(a.href || ''));
+        const m = h.match(/(?:video|aweme\/detail)\/(\d{8,})/);
+        return !!m && m[1] !== id;
+      };
+      const check = () => {
+        const others = [...document.querySelectorAll('a[href]')].filter(otherVideo);
+        if (others.length) {
+          let anc = others[0];
+          while (anc && !others.every((a) => anc.contains(a))) anc = anc.parentElement;
+          const target = anc && anc !== document.body && anc !== document.documentElement ? [anc] : others;
+          target.forEach((el) => el.style.setProperty('display', 'none', 'important'));
+        }
+        const text = document.body ? document.body.innerText : '';
+        if (!reported && /Player error|error occurred with the video player/i.test(text)) {
+          reported = true;
+          try { window.webkit.messageHandlers.tcplayer.postMessage('error'); } catch (e) {}
+        }
+      };
+      new MutationObserver(check).observe(document, { childList: true, subtree: true });
+      document.addEventListener('DOMContentLoaded', check);
+
+      // TikTok lays invisible "open in the app" links over the player's buttons (comments, like, share...). Taps on
+      // any link are decided here: comments open TokChat's comments view; nothing ever opens the TikTok app.
+      const appLink = (a) => /tiktokv\.com|onelink\.me|^snssdk/i.test(a.href || '') || a.classList.contains('matrix-smart-wrapper');
+      document.addEventListener('click', (e) => {
+        const a = e.target && e.target.closest && e.target.closest('a[href]');
+        if (!a) return;
+        e.preventDefault(); e.stopImmediatePropagation();
+        let label = a.getAttribute('aria-label') || '', href = a.href || '';
+        if (appLink(a) && !label) {
+          const under = document.elementsFromPoint(e.clientX, e.clientY)
+            .map((el) => el.closest && el.closest('a[aria-label], button[aria-label]')).find((el) => el && !appLink(el));
+          if (under) { label = under.getAttribute('aria-label') || ''; href = under.href || ''; }
+        }
+        const action = /^comment/i.test(label) ? 'comments' : /^like/i.test(label) ? 'like' : /^share/i.test(label) ? 'share'
+          : /profile/i.test(label) ? 'profile' : 'none';
+        try { window.webkit.messageHandlers.tcplayer.postMessage({ action, label, href: appLink({ href, classList: { contains: () => false } }) ? '' : href }); } catch (err) {}
+      }, true);
+    })();
+    """#
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -150,6 +239,10 @@ struct PlayerWebView: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.allowsPictureInPictureMediaPlayback = true
         config.preferences.isElementFullscreenEnabled = true
+        config.userContentController.addUserScript(WKUserScript(source: Self.frameGuard, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        config.userContentController.add(context.coordinator, name: "tcplayer")
+        context.coordinator.onFailed = onFailed
+        context.coordinator.onAction = onAction
         config.userContentController.addUserScript(WKUserScript(
             source: "document.documentElement.style.background = '#000'; addEventListener('DOMContentLoaded', () => { document.body.style.background = '#000'; });",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -196,8 +289,33 @@ struct PlayerWebView: UIViewRepresentable {
     func updateUIView(_ wv: WKWebView, context: Context) {}
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate, WKScriptMessageHandler {
         let onOpen: @MainActor (URL) -> Void
+        var onFailed: (@MainActor () -> Void)?
+        var onAction: (@MainActor (String, URL?) -> Void)?
+        private var retried = false
+
+        /// The player failed: reload it once (it's usually a passing hiccup), then let the sheet say so.
+        func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let d = message.body as? [String: Any], let action = d["action"] as? String {
+                let href = (d["href"] as? String).flatMap(URL.init(string:))
+                log.info("player tap: \(action, privacy: .public) (\(d["label"] as? String ?? "", privacy: .public))")
+                onAction?(action, href)
+                return
+            }
+            guard let wv = message.webView, let home else { return }
+            log.info("player error (retried \(self.retried))")
+            if !retried {
+                retried = true
+                if home.path.lowercased().hasPrefix("/player/") {
+                    wv.loadHTMLString(PlayerWebView.framePage(home), baseURL: Self.frameBase)
+                } else {
+                    wv.load(URLRequest(url: home))
+                }
+            } else {
+                onFailed?()
+            }
+        }
         var onSwipeUp: (@MainActor () -> Void)?
         var home: URL?
 
@@ -221,6 +339,12 @@ struct PlayerWebView: UIViewRepresentable {
             if let f = action.targetFrame, !f.isMainFrame { return (.allow, preferences) }
             if Self.isPlayerPage(url) || url.scheme == "about" { return (.allow, preferences) }
             if url == Self.frameBase && action.navigationType == .other { return (.allow, preferences) }  // the frame page
+            // "Open in the TikTok app" links (app redirects, onelink, the app's own scheme) are never followed.
+            let host = url.host?.lowercased() ?? ""
+            if host.hasSuffix("tiktokv.com") || host.hasSuffix("onelink.me") || (url.scheme ?? "").hasPrefix("snssdk") {
+                log.info("player: app link dropped")
+                return (.cancel, preferences)
+            }
             if action.navigationType == .linkActivated {
                 onOpen(url)
             }

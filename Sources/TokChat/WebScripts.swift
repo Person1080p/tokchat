@@ -101,7 +101,7 @@ enum WebScripts {
         return null;
       }
 
-      let lastChatItem = null, lastChatItemAt = 0;
+      let lastChatItem = null, lastChatItemKey = '', lastChatItemAt = 0;
       // 1. Catch feed / video link taps before the page's router (capture phase, first listener).
       const onActivate = (e) => {
         const t = e.target;
@@ -110,7 +110,7 @@ enum WebScripts {
         const k = kind(a.href);
         if (!k) return;
         const item = a.closest('[data-e2e="dm-new-chat-item"]');
-        if (item) { lastChatItem = item; lastChatItemAt = Date.now(); }
+        if (item) { lastChatItem = item; lastChatItemKey = item.id || ''; lastChatItemAt = Date.now(); }
         e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
         if (e.type === 'click') post({ type: 'link', kind: k, url: a.href });
       };
@@ -195,8 +195,10 @@ enum WebScripts {
           if (chat) marks.set(open ? upTo(list, chat) : upTo(chat, list), 'away');
           marks.set(pane, 'pane');
           for (let a = pane.parentElement; a && a !== document.documentElement; a = a.parentElement) anc.add(a);
-          const bg = getComputedStyle(document.body).backgroundColor;
-          root.style.setProperty('--tc-bg', /rgba\(0, 0, 0, 0\)|transparent/.test(bg) ? '#000' : bg);
+          if (!root.style.getPropertyValue('--tc-bg')) {
+            const bg = getComputedStyle(document.body).backgroundColor;
+            root.style.setProperty('--tc-bg', /rgba\(0, 0, 0, 0\)|transparent/.test(bg) ? '#000' : bg);
+          }
         }
         applyMarks(marks, anc);
         root.classList.toggle('tc-msg', !!(list && narrow()));
@@ -218,7 +220,7 @@ enum WebScripts {
         root.classList.toggle('tc-narrow', narrow());
         const msg = onMessages();
         root.classList.toggle('tc-hide-nav', !msg);
-        if (msg) { layoutMessages(); fillPeople(); sendConversations(); }
+        if (msg) { restoreChat(); layoutMessages(); fillPeople(); sendConversations(); }
         else { applyMarks(new Map(), new Set()); root.classList.remove('tc-msg', 'tc-chat-open'); tapped = false; listForced = false; }
         sendState();
       }
@@ -240,7 +242,7 @@ enum WebScripts {
       // (Noted on pointerdown too: a video link's click is stopped by the link catcher, which also notes it.)
       const onChatItem = (e) => {
         const it = e.target && e.target.closest && e.target.closest('[data-e2e="dm-new-chat-item"]');
-        if (it) { lastChatItem = it; lastChatItemAt = Date.now(); }
+        if (it) { lastChatItem = it; lastChatItemKey = it.id || ''; lastChatItemAt = Date.now(); }
       };
       window.addEventListener('pointerdown', onChatItem, true);
       window.addEventListener('click', onChatItem, true);
@@ -256,16 +258,26 @@ enum WebScripts {
       }
       // Types the reply into TikTok's composer (as a reply to that message when quote is set) and sends it.
       // Sends only into an empty composer, and only reports 'sent' once the composer has emptied.
+      const findEditor = (chat) => {
+        const host = document.querySelector('[data-e2e="dm-new-input-editor"]') || (chat && chat.querySelector('[data-e2e="message-input-area"]'));
+        return host && (host.isContentEditable || host.tagName === 'TEXTAREA' ? host : host.querySelector('[contenteditable="true"], textarea'));
+      };
       async function reply(text, quote) {
-        const chat = findChat();
+        let chat = findChat();
+        // The chat can be closed by the time the reply is sent (the page was stepped back from the video): reopen it.
+        if ((!chat || !findEditor(chat)) && (restoreConvId || openConvId)) {
+          openConversation(restoreConvId || openConvId);
+          restoreConvId = '';
+          for (let i = 0; i < 40 && !((chat = findChat()) && findEditor(chat)); i++) await sleep(150);
+        }
         if (!chat) return 'no-chat';
-        if (quote && lastChatItem && lastChatItem.isConnected) {
-          const b = lastChatItem.querySelector('[data-e2e="dm-new-reply-btn"]');
+        let item = lastChatItem && lastChatItem.isConnected ? lastChatItem : null;
+        if (!item && lastChatItemKey) item = document.getElementById(lastChatItemKey);
+        if (quote && item) {
+          const b = item.querySelector('[data-e2e="dm-new-reply-btn"]');
           if (b) { b.click(); await sleep(300); }
         }
-        const host = document.querySelector('[data-e2e="dm-new-input-editor"]') || chat.querySelector('[data-e2e="message-input-area"]');
-        const ed = host && (host.isContentEditable || host.tagName === 'TEXTAREA' ? host :
-          host.querySelector('[contenteditable="true"], textarea'));
+        const ed = findEditor(chat);
         if (!ed) return 'no-editor';
         ed.focus();
         if (ed.isContentEditable) {
@@ -330,7 +342,14 @@ enum WebScripts {
             .catch(() => {}).finally(() => loadingAvatar.delete(id));
         }
       }
-      let openConvId = '';
+      let openConvId = '', restoreConvId = '', restoreUntil = 0;
+      // Back from a video: reopen the chat it was opened from, once the rebuilt list has that row.
+      function restoreChat() {
+        if (!restoreConvId) return;
+        if (Date.now() > restoreUntil) { restoreConvId = ''; return; }
+        if (!onMessages() || findChat()) return;
+        if (openConversation(restoreConvId)) restoreConvId = '';
+      }
       const textOf = (el) => (el ? (el.textContent || '').trim() : '');
       function fillPeople() {
         for (const row of document.querySelectorAll('[data-e2e="dm-new-conversation-item"]')) {
@@ -423,18 +442,45 @@ enum WebScripts {
       }, { capture: true, passive: true });
 
       let queued = false;
+      const stats = { passes: 0, ms: 0, max: 0 };
       // requestAnimationFrame doesn't run while the app is in the background, where new messages still need noticing.
       const schedule = () => {
         if (queued) return;
         queued = true;
-        const run = () => { queued = false; layout(); };
+        const run = () => { queued = false; const t0 = performance.now(); layout(); const d = performance.now() - t0; stats.passes++; stats.ms += d; if (d > stats.max) stats.max = d; };
         if (document.hidden) setTimeout(run, 100); else requestAnimationFrame(run);
       };
-      new MutationObserver(schedule).observe(document, { childList: true, subtree: true });
+      // Changes inside an open chat's message history (thousands while it loads) never affect the layout.
+      new MutationObserver((muts) => {
+        for (const m of muts) {
+          const t = m.target;
+          if (!(t.closest && t.closest('[data-e2e="dm-new-message-list"]'))) { schedule(); return; }
+        }
+      }).observe(document, { childList: true, subtree: true });
+      // Main-thread stalls (for diagnostics): a 100 ms timer that fires late means the page was busy.
+      const stalls = { count: 0, longest: 0, total: 0, recent: [] };
+      let tick = performance.now();
+      setInterval(() => {
+        const now = performance.now(), late = now - tick - 100;
+        tick = now;
+        if (late > 200 && !document.hidden) {
+          stalls.count++; stalls.total += late; if (late > stalls.longest) stalls.longest = late;
+          stalls.recent.push(Math.round(now / 1000) + 's:' + Math.round(late) + 'ms'); if (stalls.recent.length > 12) stalls.recent.shift();
+        }
+      }, 100);
       window.addEventListener('resize', schedule);
       for (const fn of ['pushState', 'replaceState']) {
         const orig = history[fn];
-        history[fn] = function () { const r = orig.apply(this, arguments); schedule(); return r; };
+        history[fn] = function (state, title, url) {
+          // TikTok opens a shared video by navigating to its page. The app plays it in the player and steps the page
+          // back, which rebuilds the messages page with no chat open: remember which chat to reopen.
+          try {
+            if (url != null && kind(String(url)) === 'video' && root.classList.contains('tc-chat-open') && openConvId) {
+              restoreConvId = openConvId; restoreUntil = Date.now() + 20000;
+            }
+          } catch (e) {}
+          const r = orig.apply(this, arguments); schedule(); return r;
+        };
       }
       window.addEventListener('popstate', schedule);
       document.addEventListener('DOMContentLoaded', schedule);
@@ -446,6 +492,9 @@ enum WebScripts {
         out.push('viewport ' + innerWidth + 'x' + innerHeight + ' dpr ' + devicePixelRatio + ' cfg ' + JSON.stringify(cfg));
         out.push('classes ' + root.className);
         const L = findList(), C = findChat();
+        out.push('page busy: ' + stalls.count + ' stalls over 200 ms, longest ' + Math.round(stalls.longest) + ' ms, total ' +
+          Math.round(stalls.total) + ' ms; recent ' + stalls.recent.join(' ') + ' | tokchat layout: ' + stats.passes + ' passes, ' +
+          Math.round(stats.ms) + ' ms total, longest ' + stats.max.toFixed(1) + ' ms; page age ' + Math.round(performance.now() / 1000) + 's');
         out.push('remembered people ' + Object.keys(people).length + ' (' + Object.values(people).filter((p) => p.avatar).length + ' with pictures)');
         out.push('anchors list ' + (L ? (L.getAttribute('data-e2e') || 'chat-list-item parent') : 'none') + ' chat ' + (C ? 'yes' : 'none') +
           ' composer ' + hasComposer(C) + ' tapped ' + tapped + ' listForced ' + listForced +
@@ -507,7 +556,7 @@ enum WebScripts {
       window.__tokchat = {
         showList() { listForced = true; tapped = false; layout(); },
         relayout() { listForced = false; tapped = false; layout(); },
-        replyInfo, reply, openConversation,
+        replyInfo, reply, openConversation, stats,
         resendConversations() { lastConvs = ''; sendConversations(); },
         diag,
       };

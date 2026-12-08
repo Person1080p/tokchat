@@ -173,6 +173,14 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         return (try? await webView.callAsyncJavaScript(js, arguments: ["id": id], in: nil, contentWorld: .page)) as? Bool ?? false
     }
 
+    /// GET a TikTok API path from the page (signed-in session, TikTok's own request signing) and parse the JSON.
+    func fetchJSON(_ path: String) async -> [String: Any]? {
+        let js = "const r = await fetch(path, { credentials: 'include' }); return r.ok ? await r.text() : ''"
+        guard let text = (try? await webView.callAsyncJavaScript(js, arguments: ["path": path], in: nil, contentWorld: .page)) as? String,
+              let data = text.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
     func diagnostics() async -> String {
         let native = "app \(AppInfo.versionLine)\nios \(UIDevice.current.systemVersion) layout \(Settings.shared.layout.rawValue) fixes \(Settings.shared.layoutFixes)\n"
         let page = (try? await webView.evaluateJavaScript("window.__tokchat ? window.__tokchat.diag() : 'scripts not loaded'")) as? String
