@@ -222,6 +222,37 @@ enum WebScripts {
         schedule();
       }, true);
 
+      // iOS turns the first tap into a hover when the page reveals something on hover (TikTok's ⋯ on each chat row),
+      // and the click only comes on a second tap. In the chat list, hover events are kept from the page; in the
+      // list or chat pane, a tap that still produced no click is clicked for.
+      const inList = (el) => { const l = root.classList.contains('tc-msg') && findList(); return !!(l && el && l.contains(el)); };
+      for (const ev of ['mouseover', 'mouseenter', 'pointerover', 'pointerenter']) {
+        window.addEventListener(ev, (e) => { if (inList(e.target)) e.stopImmediatePropagation(); }, true);
+      }
+      let tap = null;
+      window.addEventListener('touchstart', (e) => {
+        const t = e.touches[0];
+        tap = e.touches.length === 1 ? { x: t.clientX, y: t.clientY, el: e.target, at: Date.now(), moved: false } : null;
+      }, { capture: true, passive: true });
+      window.addEventListener('touchmove', (e) => {
+        const t = e.touches[0];
+        if (tap && t && Math.hypot(t.clientX - tap.x, t.clientY - tap.y) > 10) tap.moved = true;
+      }, { capture: true, passive: true });
+      window.addEventListener('touchend', () => {
+        const t = tap; tap = null;
+        if (!t || t.moved || Date.now() - t.at > 600 || !(t.el instanceof Element)) return;
+        if (!t.el.closest('[data-tc="pane"]') || t.el.closest('input, textarea, [contenteditable="true"], video')) return;
+        let clicked = false;
+        const saw = () => { clicked = true; };
+        window.addEventListener('click', saw, true);
+        setTimeout(() => {
+          window.removeEventListener('click', saw, true);
+          if (!clicked && t.el.isConnected) {
+            t.el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, clientX: t.x, clientY: t.y }));
+          }
+        }, 400);
+      }, { capture: true, passive: true });
+
       let queued = false;
       const schedule = () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; layout(); }); };
       new MutationObserver(schedule).observe(document, { childList: true, subtree: true });

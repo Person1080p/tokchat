@@ -77,7 +77,12 @@ struct PlayerWebView: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.allowsPictureInPictureMediaPlayback = true
         config.preferences.isElementFullscreenEnabled = true
+        config.userContentController.addUserScript(WKUserScript(
+            source: "document.documentElement.style.background = '#000'; addEventListener('DOMContentLoaded', () => { document.body.style.background = '#000'; });",
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let wv = WKWebView(frame: .zero, configuration: config)
+        // The same desktop Safari identity as the main view (and its cookies), so TikTok treats both alike.
+        wv.customUserAgent = WebController.desktopUserAgent
         wv.navigationDelegate = context.coordinator
         wv.uiDelegate = context.coordinator
         wv.isOpaque = false
@@ -85,8 +90,27 @@ struct PlayerWebView: UIViewRepresentable {
         wv.scrollView.backgroundColor = .black
         wv.scrollView.bounces = false
         context.coordinator.home = url
-        wv.load(URLRequest(url: url))
+        #if targetEnvironment(simulator)
+        WebController.debugPlayer = wv
+        #endif
+        if url.path.lowercased().hasPrefix("/player/") {
+            // Opened as a page of its own, TikTok's player now answers "rate limited" and shows a "Watch this video
+            // on TikTok" app promo. Embedded in an iframe, the way websites use it, it plays.
+            wv.loadHTMLString(Self.framePage(url), baseURL: Coordinator.frameBase)
+        } else {
+            wv.load(URLRequest(url: url))
+        }
         return wv
+    }
+
+    static func framePage(_ url: URL) -> String {
+        let src = url.absoluteString.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
+        return """
+        <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+        <style>html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+        iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }</style></head>
+        <body><iframe src="\(src)" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen></iframe></body></html>
+        """
     }
 
     func updateUIView(_ wv: WKWebView, context: Context) {}
@@ -95,6 +119,8 @@ struct PlayerWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let onOpen: @MainActor (URL) -> Void
         var home: URL?
+        /// The base URL of the page that frames the player (so it is loaded with a tiktok.com referrer).
+        static let frameBase = URL(string: "https://www.tiktok.com/")!
         init(onOpen: @escaping @MainActor (URL) -> Void) { self.onOpen = onOpen }
 
         static func isPlayerPage(_ url: URL) -> Bool {
@@ -108,6 +134,7 @@ struct PlayerWebView: UIViewRepresentable {
             guard let url = action.request.url else { return (.allow, preferences) }
             if let f = action.targetFrame, !f.isMainFrame { return (.allow, preferences) }
             if Self.isPlayerPage(url) || url.scheme == "about" { return (.allow, preferences) }
+            if url == Self.frameBase && action.navigationType == .other { return (.allow, preferences) }  // the frame page
             if action.navigationType == .linkActivated {
                 onOpen(url)
             }

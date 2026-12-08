@@ -69,6 +69,9 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
     }
 
     #if targetEnvironment(simulator)
+    /// The open video player's web view: tc-eval.js that starts with `//player` runs there.
+    static weak var debugPlayer: WKWebView?
+
     /// Simulator only: runs Documents/tc-eval.js in the page (as an async function body) and writes the result,
     /// or the error, to Documents/tc-eval.out. Lets scripts on the host inspect a signed-in page.
     private func startDebugBridge() {
@@ -78,7 +81,8 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
             MainActor.assumeIsolated {
                 guard let self, let js = try? String(contentsOf: inFile, encoding: .utf8) else { return }
                 try? FileManager.default.removeItem(at: inFile)
-                self.webView.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { result in
+                let target = js.hasPrefix("//player") ? (Self.debugPlayer ?? self.webView) : self.webView
+                target.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page) { result in
                     let text: String
                     switch result {
                     case .success(let v): text = "\(v)"
