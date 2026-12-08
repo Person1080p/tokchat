@@ -28,6 +28,9 @@ final class ChatWatcher: NSObject, UNUserNotificationCenterDelegate {
     private var unseen = 0
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var refreshWaiter: CheckedContinuation<Void, Never>?
+    /// Set when the app has actually gone to the background (scene phase), not merely "not active", which is also
+    /// the state during launch: a message that arrived while the app was closed was being notified on opening.
+    private var inBackground = false
 
     private override init() {
         known = UserDefaults.standard.dictionary(forKey: "conversationsSeen") as? [String: String] ?? [:]
@@ -54,7 +57,7 @@ final class ChatWatcher: NSObject, UNUserNotificationCenterDelegate {
     // MARK: Chat list updates
 
     func update(_ items: [Conversation]) {
-        let onScreen = UIApplication.shared.applicationState == .active
+        let onScreen = !inBackground
         let hadBaseline = !known.isEmpty
         var fresh: [Conversation] = []
         for c in items where !c.preview.isEmpty {
@@ -96,10 +99,12 @@ final class ChatWatcher: NSObject, UNUserNotificationCenterDelegate {
     func scenePhaseChanged(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            inBackground = false
             unseen = 0
             UNUserNotificationCenter.current().setBadgeCount(0)
             endBackgroundTask()
         case .background:
+            inBackground = true
             guard enabled else { return }
             scheduleRefresh()
             // Keep the page (and its live connection) running for the time iOS allows after leaving the app.
