@@ -36,9 +36,11 @@ enum WebScripts {
     a[href="/live"], a[href^="/live?"], a[href="https://www.tiktok.com/foryou"], a[href="https://www.tiktok.com/explore"],
     a[href="https://www.tiktok.com/live"] { display: none !important; }
 
-    /* TikTok's whole side navigation (logo, search, shop, LIVE, activity, upload, profile, more): the app's bottom
-       bar replaces it. The placeholder is the flex column that reserves its width; the container inside is fixed. */
-    [class*="DivSideNavPlaceholderContainer"], [class*="DivSideNavContainer"], [class*="DivSideNavWrapper"],
+    /* TikTok's side navigation (logo, search, shop, LIVE, activity, upload, profile, more): the app's bottom bar
+       replaces it. Off the messages page it goes entirely. On the messages page the chat list lives in a drawer
+       inside it, so only the rail's pieces are hidden there (data-tc="side", marked by script). */
+    html.tc-hide-nav [class*="DivSideNavPlaceholderContainer"], html.tc-hide-nav [class*="DivSideNavContainer"],
+    html.tc-hide-nav [class*="DivSideNavWrapper"],
     [data-e2e="nav-search"], [data-e2e="nav-shop"], [data-e2e="nav-upload"], [data-e2e="nav-profile"],
     [data-e2e="nav-more-menu"], [data-e2e="nav-short-drama"], [data-e2e="nav-activity"], [data-e2e="nav-messages"],
     [data-tc="side"] { display: none !important; }
@@ -55,18 +57,18 @@ enum WebScripts {
     html.tc-phone, html.tc-phone body { min-width: 0 !important; }
     html.tc-phone body { -webkit-text-size-adjust: 100%; }
 
-    /* Single-pane messages (only once the columns were found; see layoutMessages). */
-    html.tc-narrow.tc-msg [data-tc-anc] {
-      min-width: 0 !important; max-width: 100vw !important; margin-left: 0 !important; padding-left: 0 !important;
+    /* Single-pane messages: the chat list or the open chat fills the screen; the other pane is hidden. */
+    html.tc-msg [data-tc="away"] { display: none !important; }
+    html.tc-msg [data-tc="pane"] {
+      position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important;
+      width: 100vw !important; height: 100% !important; max-width: none !important; max-height: none !important;
+      min-width: 0 !important; margin: 0 !important; transform: none !important; visibility: visible !important;
+      opacity: 1 !important; overflow: hidden !important; background-color: var(--tc-bg, #000) !important;
     }
-    html.tc-narrow.tc-msg [data-tc="list"] {
-      width: 100vw !important; max-width: 100vw !important; min-width: 0 !important; flex: 1 1 100vw !important;
-    }
-    html.tc-narrow.tc-msg [data-tc="chat"], html.tc-narrow.tc-msg [data-tc="chat-extra"] { display: none !important; }
-    html.tc-narrow.tc-msg.tc-chat-open [data-tc="list"] { display: none !important; }
-    html.tc-narrow.tc-msg.tc-chat-open [data-tc="chat"] {
-      display: flex !important; flex-direction: column; width: 100vw !important; max-width: 100vw !important;
-      min-width: 0 !important; flex: 1 1 100vw !important;
+    /* Ancestors must not become the containing block of the fixed pane. */
+    html.tc-msg [data-tc-anc] {
+      transform: none !important; filter: none !important; backdrop-filter: none !important; perspective: none !important;
+      contain: none !important; will-change: auto !important;
     }
     """#
 
@@ -127,70 +129,67 @@ enum WebScripts {
       let lastState = '';
       function sendState() {
         const s = { type: 'state', messages: onMessages(), chatOpen: root.classList.contains('tc-chat-open'),
-                    singlePane: !!document.querySelector('[data-tc="list"]') && root.classList.contains('tc-narrow') };
+                    singlePane: !!document.querySelector('[data-tc="pane"]') };
         const key = JSON.stringify(s);
         if (key !== lastState) { lastState = key; post(s); }
       }
-      const isSideNav = (el) => !!(el.closest && el.closest('[class*="DivSideNav"]'));
-      // A conversation row: TikTok's data-e2e if it has one, else a row in a repeated list of avatar + text rows.
-      function findItem() {
-        const e2e = document.querySelector('[data-e2e="chat-list-item"]');
-        if (e2e) return e2e;
-        const scope = document.body;
-        for (const img of scope.querySelectorAll('img')) {
-          if (isSideNav(img)) continue;
-          let row = img.parentElement;
-          while (row && row !== document.body) {
-            const p = row.parentElement;
-            if (!p) break;
-            const r = row.getBoundingClientRect();
-            const same = [...p.children].filter((c) => c.tagName === row.tagName && c.className === row.className &&
-              c.querySelector('img') && Math.abs(c.getBoundingClientRect().height - r.height) < 4);
-            if (r.height >= 48 && r.height <= 130 && same.length >= 3) return row;
-            if (r.height > 130) break;
-            row = p;
+      // The rail's buttons (also present in TikTok's hidden top header).
+      const RAIL = '[data-e2e^="nav-"], [data-e2e="tiktok-logo"], [data-e2e^="collapsed-following"], ' +
+        '[data-e2e="upload-icon"], [data-e2e="top-dm-icon"], [data-e2e="inbox-icon"], [data-e2e="profile-icon"], [data-e2e="copyright"]';
+      // TikTok's own markers only: a guessed list could put the wrong part of a half-loaded page full screen.
+      const findList = () => document.querySelector('[data-e2e="dm-new-conversation-list"], [data-e2e="conversation-list"]') ||
+        (document.querySelector('[data-e2e="chat-list-item"]')?.parentElement ?? null);
+      const findChat = () => document.querySelector('[data-e2e="dm-new-chatbox"], [data-e2e="chatbox"]');
+      const isTop = (el) => !el || el === document.body || el === document.documentElement;
+      // Highest ancestor of el (inclusive) that doesn't contain other.
+      function upTo(el, other) {
+        let a = el;
+        while (a.parentElement && !isTop(a.parentElement) && !(other && a.parentElement.contains(other))) a = a.parentElement;
+        return a;
+      }
+      // The pane around el: climb while the parent holds no rail button and not the other pane.
+      function paneOf(el, other) {
+        let a = el;
+        while (a.parentElement && !isTop(a.parentElement) && !(other && a.parentElement.contains(other)) &&
+               !a.parentElement.querySelector(RAIL)) a = a.parentElement;
+        return a;
+      }
+      const hasComposer = (chat) => !!(chat && chat.querySelector('[contenteditable="true"], textarea'));
+      let listForced = false, tapped = false;
+      // Recomputed on every layout pass (TikTok re-renders freely); attributes only change when they differ.
+      function applyMarks(marks, anc) {
+        document.querySelectorAll('[data-tc]').forEach((el) => { if (!marks.has(el)) el.removeAttribute('data-tc'); });
+        for (const [el, v] of marks) if (el.getAttribute('data-tc') !== v) el.setAttribute('data-tc', v);
+        document.querySelectorAll('[data-tc-anc]').forEach((el) => { if (!anc.has(el)) el.removeAttribute('data-tc-anc'); });
+        for (const el of anc) if (!el.hasAttribute('data-tc-anc')) el.setAttribute('data-tc-anc', '');
+      }
+      function layoutMessages() {
+        const marks = new Map(), anc = new Set();
+        const list = findList(), chat = findChat();
+        let open = false;
+        if (list || chat) {
+          // Rail pieces: the highest ancestor of each rail button that holds neither the list nor the chat.
+          for (const b of document.querySelectorAll(RAIL)) {
+            if ((list && b.contains(list)) || (chat && b.contains(chat))) continue;
+            let a = b;
+            while (a.parentElement && !isTop(a.parentElement) && !(list && a.parentElement.contains(list)) &&
+                   !(chat && a.parentElement.contains(chat))) a = a.parentElement;
+            if (!isTop(a.parentElement)) marks.set(a, 'side');
           }
         }
-        return null;
-      }
-      const visible = (el) => { const cs = getComputedStyle(el); return cs.display !== 'none' && cs.position !== 'fixed' && cs.position !== 'absolute'; };
-      // Climb from a conversation row to the level where the list column and the chat column are siblings in a
-      // horizontal flex/grid row. Structural, not geometric: at phone width TikTok squeezes the chat column to ~0px
-      // (that's why chats couldn't be seen), so it can't be found by its size or position.
-      function markColumns() {
-        const old = document.querySelector('[data-tc="list"]');
-        if (old && old.isConnected && old.contains(document.querySelector('[data-tc-item-parent] > *'))) return true;
-        document.querySelectorAll('[data-tc],[data-tc-anc],[data-tc-item-parent]').forEach((el) => {
-          el.removeAttribute('data-tc'); el.removeAttribute('data-tc-anc'); el.removeAttribute('data-tc-item-parent');
-        });
-        const item = findItem();
-        if (!item) return false;
-        let list = item, parent = item.parentElement;
-        while (parent && parent !== document.body) {
-          if (isSideNav(parent)) return false;
-          const cs = getComputedStyle(parent);
-          const row = (cs.display.includes('flex') && !cs.flexDirection.startsWith('column')) || cs.display.includes('grid');
-          const lh = list.getBoundingClientRect().height;
-          const after = [...parent.children].filter((c) => c !== list && visible(c) && !isSideNav(c) &&
-            (list.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING) && c.getBoundingClientRect().height >= lh * 0.5);
-          if (row && after.length && lh >= 150) {
-            list.setAttribute('data-tc', 'list');
-            item.parentElement.setAttribute('data-tc-item-parent', '');
-            after.forEach((c, i) => c.setAttribute('data-tc', i === 0 ? 'chat' : 'chat-extra'));
-            // Columns before the list (navigation) and size limits on the way up.
-            for (const c of parent.children) if (c !== list && !c.hasAttribute('data-tc') && visible(c)) c.setAttribute('data-tc', 'side');
-            let a = parent;
-            while (a && a !== document.documentElement) { a.setAttribute('data-tc-anc', ''); a = a.parentElement; }
-            return true;
-          }
-          list = parent; parent = parent.parentElement;
+        if (list && narrow()) {
+          open = !!chat && (tapped || (!listForced && hasComposer(chat)));
+          const pane = open ? paneOf(chat, list) : paneOf(list, chat);
+          if (chat) marks.set(open ? upTo(list, chat) : upTo(chat, list), 'away');
+          marks.set(pane, 'pane');
+          for (let a = pane.parentElement; a && a !== document.documentElement; a = a.parentElement) anc.add(a);
+          const bg = getComputedStyle(document.body).backgroundColor;
+          root.style.setProperty('--tc-bg', /rgba\(0, 0, 0, 0\)|transparent/.test(bg) ? '#000' : bg);
         }
-        return false;
+        applyMarks(marks, anc);
+        root.classList.toggle('tc-msg', !!(list && narrow()));
+        root.classList.toggle('tc-chat-open', open);
       }
-      // An open conversation has a composer (unless messaging is restricted; a row tap opens it too).
-      const hasComposer = () => { const c = document.querySelector('[data-tc="chat"]');
-        return !!(c && c.querySelector('[contenteditable="true"], textarea, input[type="text"]')); };
-      let listForced = false;
       let styleEl = null;
       function ensureStyle() {
         if (styleEl && styleEl.isConnected) return;
@@ -204,31 +203,23 @@ enum WebScripts {
         setViewport();
         root.classList.toggle('tc-phone', !!cfg.phone);
         root.classList.toggle('tc-feed', isFeedNow());
-        const msg = onMessages() && cfg.fixes;
         root.classList.toggle('tc-narrow', narrow());
-        if (msg && narrow()) {
-          if (!root.classList.contains('tc-msg')) {
-            if (markColumns()) root.classList.add('tc-msg');
-          } else if (!document.querySelector('[data-tc="list"]')?.isConnected) {
-            root.classList.remove('tc-msg', 'tc-chat-open');
-          }
-          if (root.classList.contains('tc-msg') && !listForced && hasComposer()) root.classList.add('tc-chat-open');
-        } else {
-          root.classList.remove('tc-msg', 'tc-chat-open');
-        }
+        const msg = onMessages();
+        root.classList.toggle('tc-hide-nav', !msg);
+        if (msg) layoutMessages();
+        else { applyMarks(new Map(), new Set()); root.classList.remove('tc-msg', 'tc-chat-open'); tapped = false; listForced = false; }
         sendState();
       }
-      // Opening a chat from the list (not the row's ⋯ menu).
+      // Opening a chat from the list (not a row's ⋯ menu).
       window.addEventListener('click', (e) => {
         const t = e.target;
-        if (!t || !t.closest || !root.classList.contains('tc-msg')) return;
-        const row = t.closest('[data-e2e="chat-list-item"], [data-tc-item-parent] > *');
-        if (!row) return;
+        if (!t || !t.closest || !root.classList.contains('tc-msg') || root.classList.contains('tc-chat-open')) return;
+        const list = findList();
+        if (!list || !list.contains(t)) return;
         const menu = t.closest('button, [role="button"], [aria-haspopup], [class*="More"], [class*="Menu"]');
-        if (menu && row.contains(menu) && menu !== row) return;
-        listForced = false;
-        root.classList.add('tc-chat-open');
-        sendState();
+        if (menu && list.contains(menu) && menu !== list) return;
+        listForced = false; tapped = true;
+        schedule();
       }, true);
 
       let queued = false;
@@ -248,9 +239,10 @@ enum WebScripts {
         out.push('url ' + location.href);
         out.push('viewport ' + innerWidth + 'x' + innerHeight + ' dpr ' + devicePixelRatio + ' cfg ' + JSON.stringify(cfg));
         out.push('classes ' + root.className);
-        const it = findItem();
-        out.push('item ' + (it ? (it.getAttribute('data-e2e') || it.tagName + '.' + String(it.className).slice(0, 80)) : 'none') +
-          ' list ' + !!document.querySelector('[data-tc="list"]') + ' chat ' + !!document.querySelector('[data-tc="chat"]') + ' composer ' + hasComposer());
+        const L = findList(), C = findChat();
+        out.push('anchors list ' + (L ? (L.getAttribute('data-e2e') || 'chat-list-item parent') : 'none') + ' chat ' + (C ? 'yes' : 'none') +
+          ' composer ' + hasComposer(C) + ' tapped ' + tapped + ' listForced ' + listForced +
+          ' marks ' + [...document.querySelectorAll('[data-tc]')].map((e) => e.getAttribute('data-tc')).join(','));
         const e2e = {};
         document.querySelectorAll('[data-e2e]').forEach((el) => { const k = el.getAttribute('data-e2e'); e2e[k] = (e2e[k] || 0) + 1; });
         out.push('data-e2e ' + Object.entries(e2e).map(([k, n]) => n > 1 ? k + '×' + n : k).join(', '));
@@ -267,17 +259,30 @@ enum WebScripts {
           const cs = getComputedStyle(el);
           if (cs.display === 'flex' || cs.display === 'grid') s += ' ' + cs.display + (cs.flexDirection === 'column' ? '-col' : '');
           if (cs.minWidth !== '0px' && cs.minWidth !== 'auto') s += ' minW=' + cs.minWidth;
-          if (cs.position === 'fixed' || cs.position === 'sticky') s += ' ' + cs.position;
+          if (cs.position === 'fixed' || cs.position === 'sticky' || cs.position === 'absolute') s += ' ' + cs.position;
+          if (cs.display === 'none') s += ' NONE';
           return s;
         };
+        const key = (el) => (L && el.contains(L)) || (C && el.contains(C)) || el.hasAttribute('data-tc');
         const walk = (el, depth) => {
-          if (out.length > 600 || depth > 14) return;
+          if (out.length > 700 || depth > 22) return;
           const r = el.getBoundingClientRect();
-          if (depth > 2 && (r.width < 60 || r.height < 24) && !el.hasAttribute('data-e2e')) return;
+          if (depth > 2 && (r.width < 60 || r.height < 24) && !el.hasAttribute('data-e2e') && !key(el)) return;
           if (['SCRIPT', 'STYLE', 'LINK', 'META', 'svg', 'SVG', 'PATH', 'NOSCRIPT'].includes(el.tagName)) return;
           out.push('  '.repeat(depth) + name(el));
+          if (L && el === L) { [...el.children].slice(0, 2).forEach((c) => walk(c, depth + 1)); out.push('  '.repeat(depth + 1) + '… ' + el.children.length + ' children'); return; }
           for (const c of el.children) walk(c, depth + 1);
         };
+        const chain = (label, el) => {
+          if (!el) return;
+          out.push(label + ' ancestors:');
+          for (let a = el; a && a !== document.documentElement; a = a.parentElement) {
+            const cs = getComputedStyle(a);
+            out.push('  ' + name(a) + ' d=' + cs.display + ' pos=' + cs.position + ' tf=' + cs.transform + ' w=' + cs.width +
+              ' flex=' + cs.flex + ' ov=' + cs.overflow + ' z=' + cs.zIndex);
+          }
+        };
+        chain('list', L); chain('chat', C);
         if (document.body) walk(document.body, 0);
         return out.join('\n').slice(0, 60000);
       }
@@ -285,8 +290,8 @@ enum WebScripts {
       ensureStyle();
       root.classList.toggle('tc-feed', isFeedNow());
       window.__tokchat = {
-        showList() { listForced = true; root.classList.remove('tc-chat-open'); sendState(); },
-        relayout() { listForced = false; root.classList.remove('tc-msg', 'tc-chat-open'); layout(); },
+        showList() { listForced = true; tapped = false; layout(); },
+        relayout() { listForced = false; tapped = false; layout(); },
         diag,
       };
       schedule();
