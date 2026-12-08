@@ -41,7 +41,7 @@ struct RootView: View {
             }
         }
         .animation(.spring(duration: 0.3), value: model.toastText)
-        .sheet(item: $model.playing) { VideoPlayerSheet(video: $0.link) }
+        .sheet(item: $model.playing) { VideoPlayerSheet(video: $0.link, reply: $0.reply) }
         .sheet(item: $model.popup) { PopupSheet(popup: $0) }
         .sheet(isPresented: $model.showSettings) { SettingsView() }
         .alert("Find people", isPresented: $model.showSearch) {

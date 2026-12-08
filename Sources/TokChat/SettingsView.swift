@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var layout = Settings.shared.layout
     @State private var fixes = Settings.shared.layoutFixes
+    @State private var notifications = Settings.shared.notifications
     @State private var confirmSignOut = false
     @State private var copied = false
 
@@ -30,6 +31,14 @@ struct SettingsView: View {
                     Text("Layout")
                 } footer: {
                     Text("TikTok's messages are only on its desktop site. The phone layout fits it to the screen and shows either the chat list or one chat. If a TikTok update breaks it, switch to Desktop.")
+                }
+
+                Section {
+                    Toggle("New message notifications", isOn: $notifications)
+                } header: {
+                    Text("Notifications")
+                } footer: {
+                    Text("TokChat can't get TikTok's push notifications. It notices new messages itself: right away while it's open, for about 30 seconds after you leave it, and then whenever iOS lets it check in the background (iOS decides how often, usually every 15 minutes or more). Turn on Background App Refresh for TokChat in iOS Settings.")
                 }
 
                 Section {
@@ -67,6 +76,10 @@ struct SettingsView: View {
             .onChange(of: layout) { _, v in
                 Settings.shared.layout = v
                 model.applySettings()
+            }
+            .onChange(of: notifications) { _, v in
+                Settings.shared.notifications = v
+                ChatWatcher.shared.requestPermission()
             }
             .onChange(of: fixes) { _, v in
                 Settings.shared.layoutFixes = v

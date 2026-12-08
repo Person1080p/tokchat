@@ -93,6 +93,7 @@ enum WebScripts {
         return null;
       }
 
+      let lastChatItem = null, lastChatItemAt = 0;
       // 1. Catch feed / video link taps before the page's router (capture phase, first listener).
       const onActivate = (e) => {
         const t = e.target;
@@ -100,6 +101,8 @@ enum WebScripts {
         if (!a) return;
         const k = kind(a.href);
         if (!k) return;
+        const item = a.closest('[data-e2e="dm-new-chat-item"]');
+        if (item) { lastChatItem = item; lastChatItemAt = Date.now(); }
         e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
         if (e.type === 'click') post({ type: 'link', kind: k, url: a.href });
       };
@@ -206,7 +209,7 @@ enum WebScripts {
         root.classList.toggle('tc-narrow', narrow());
         const msg = onMessages();
         root.classList.toggle('tc-hide-nav', !msg);
-        if (msg) layoutMessages();
+        if (msg) { layoutMessages(); sendConversations(); }
         else { applyMarks(new Map(), new Set()); root.classList.remove('tc-msg', 'tc-chat-open'); tapped = false; listForced = false; }
         sendState();
       }
@@ -221,6 +224,85 @@ enum WebScripts {
         listForced = false; tapped = true;
         schedule();
       }, true);
+
+      // Reply from the video player: the message whose video was opened, in the open chat.
+      // (Noted on pointerdown too: a video link's click is stopped by the link catcher, which also notes it.)
+      const onChatItem = (e) => {
+        const it = e.target && e.target.closest && e.target.closest('[data-e2e="dm-new-chat-item"]');
+        if (it) { lastChatItem = it; lastChatItemAt = Date.now(); }
+      };
+      window.addEventListener('pointerdown', onChatItem, true);
+      window.addEventListener('click', onChatItem, true);
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const editorText = (ed) => (ed.isContentEditable ? ed.innerText : ed.value || '').replace(/\u200b/g, '').trim();
+      function replyInfo() {
+        const chat = findChat();
+        const open = root.classList.contains('tc-chat-open') || (!narrow() && chat && chat.getBoundingClientRect().width > 0);
+        if (!chat || !open) return null;
+        const name = (document.querySelector('[data-e2e="dm-new-chat-nickname"]') || {}).innerText || '';
+        const quoted = !!(lastChatItem && lastChatItem.isConnected && Date.now() - lastChatItemAt < 8000);
+        return { name: name.trim(), quoted };
+      }
+      // Types the reply into TikTok's composer (as a reply to that message when quote is set) and sends it.
+      // Sends only into an empty composer, and only reports 'sent' once the composer has emptied.
+      async function reply(text, quote) {
+        const chat = findChat();
+        if (!chat) return 'no-chat';
+        if (quote && lastChatItem && lastChatItem.isConnected) {
+          const b = lastChatItem.querySelector('[data-e2e="dm-new-reply-btn"]');
+          if (b) { b.click(); await sleep(300); }
+        }
+        const host = document.querySelector('[data-e2e="dm-new-input-editor"]') || chat.querySelector('[data-e2e="message-input-area"]');
+        const ed = host && (host.isContentEditable || host.tagName === 'TEXTAREA' ? host :
+          host.querySelector('[contenteditable="true"], textarea'));
+        if (!ed) return 'no-editor';
+        ed.focus();
+        if (ed.isContentEditable) {
+          const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false);
+          const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+        }
+        const before = editorText(ed);
+        document.execCommand('insertText', false, before ? ' ' + text : text);
+        await sleep(250);
+        if (!editorText(ed).includes(text.trim())) return 'no-editor';
+        if (before) return 'typed';  // a draft was already there: leave both for the user to send
+        const bottom = document.querySelector('[data-e2e="dm-new-chat-bottom"]') || chat;
+        const send = bottom.querySelector('[data-e2e*="send" i], [aria-label*="send" i], button[type="submit"]');
+        if (send) send.click();
+        else ed.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        for (let i = 0; i < 10; i++) { await sleep(150); if (!editorText(ed)) return 'sent'; }
+        return 'typed';
+      }
+      function openConversation(id) {
+        const row = id && document.getElementById(id);
+        if (!row) return false;
+        row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+        return true;
+      }
+      // The conversation list, for message notifications: id, name, last-message line and time of each row shown.
+      let lastConvs = '';
+      function sendConversations() {
+        const rows = document.querySelectorAll('[data-e2e="dm-new-conversation-item"]');
+        if (!rows.length) return;
+        // Text nodes, not innerText: the list is display:none behind an open chat, where innerText loses its lines.
+        const texts = (el) => {
+          const out = [], w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          for (let n = w.nextNode(); n; n = w.nextNode()) { const t = n.nodeValue.trim(); if (t && t !== '·') out.push(t); }
+          return out;
+        };
+        const items = [...rows].map((row) => {
+          const nameEl = row.querySelector('[data-e2e="dm-new-conversation-nickname"]');
+          const name = nameEl ? texts(nameEl).join(' ') : '';
+          const parts = texts(row);
+          if (name && parts[0] === texts(nameEl)[0]) parts.splice(0, texts(nameEl).length);
+          if (parts.length > 1) parts.pop();  // the time ("08:10", "11/24/2026"), which also changes by itself
+          return { id: row.id || name, name, preview: parts.join(' ') };
+        }).filter((c) => c.id);
+        const key = JSON.stringify(items);
+        if (key === lastConvs) return;
+        lastConvs = key;
+        post({ type: 'convs', items });
+      }
 
       // iOS turns the first tap into a hover when the page reveals something on hover (TikTok's ⋯ on each chat row),
       // and the click only comes on a second tap. In the chat list, hover events are kept from the page; in the
@@ -254,7 +336,13 @@ enum WebScripts {
       }, { capture: true, passive: true });
 
       let queued = false;
-      const schedule = () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; layout(); }); };
+      // requestAnimationFrame doesn't run while the app is in the background, where new messages still need noticing.
+      const schedule = () => {
+        if (queued) return;
+        queued = true;
+        const run = () => { queued = false; layout(); };
+        if (document.hidden) setTimeout(run, 100); else requestAnimationFrame(run);
+      };
       new MutationObserver(schedule).observe(document, { childList: true, subtree: true });
       window.addEventListener('resize', schedule);
       for (const fn of ['pushState', 'replaceState']) {
@@ -314,6 +402,14 @@ enum WebScripts {
           }
         };
         chain('list', L); chain('chat', C);
+        const res = performance.getEntriesByType('resource');
+        const avatars = res.filter((r) => /tiktokcdn|ibyteimg|muscdn/.test(r.name) && /avt|avatar|tos-.*-avt/.test(r.name));
+        out.push('requests ' + res.length + ', avatar images ' + avatars.length + ' (' + avatars.filter((r) => r.transferSize === 0 && r.decodedBodySize === 0).length + ' empty)');
+        out.push('api calls (newest last; ms, bytes):');
+        res.filter((r) => /\/api\/|im-api|\/v1\/message|\/aweme\//.test(r.name)).slice(-45).forEach((r) => {
+          let u; try { u = new URL(r.name); } catch (e) { return; }
+          out.push('  ' + Math.round(r.startTime / 1000) + 's ' + u.hostname.replace('.tiktok.com', '') + u.pathname + ' ' + Math.round(r.duration) + 'ms ' + r.transferSize + 'b');
+        });
         if (document.body) walk(document.body, 0);
         return out.join('\n').slice(0, 60000);
       }
@@ -323,6 +419,8 @@ enum WebScripts {
       window.__tokchat = {
         showList() { listForced = true; tapped = false; layout(); },
         relayout() { listForced = false; tapped = false; layout(); },
+        replyInfo, reply, openConversation,
+        resendConversations() { lastConvs = ''; sendConversations(); },
         diag,
       };
       schedule();

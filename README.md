@@ -16,6 +16,11 @@ Linked videos play one at a time, and the For You page can't be opened, so there
   frozen and replaced by messages. TikTok's own video pages (which scroll to the next video) are never shown either.
   Videos always go to the single-video player.
 - **Find**: search people to message, or paste a TikTok link to watch it.
+- **Reply from a video**: a video opened from a chat says "Swipe up to reply to <name>". Swipe up on the video (or
+  that strip), type, and send: the reply goes to that chat, quoting the message with the video.
+- **Message notifications** (local, no push server): new messages are noticed in the chat list right away while the
+  app is open, for ~30 s after leaving it, and then on iOS background refreshes (iOS picks the times, usually 15+
+  minutes apart). Tapping one opens the conversation. Settings > New message notifications turns them off.
 - `tokchat://open?url=<encoded TikTok link>` and `tokchat://messages` open the app (e.g. from Shortcuts).
 
 ## How it works
@@ -25,12 +30,13 @@ Linked videos play one at a time, and the For You page can't be opened, so there
 | `Sources/TokChat/WebController.swift` | The one WKWebView. Cancels feed + video navigations, watches `webView.url` for in-page (pushState) changes, resolves short links, opens sign-in popups, sends other sites to Safari. Uses a desktop Safari user agent because TikTok only serves messages to desktop browsers. |
 | `Sources/TokChat/WebScripts.swift` | Injected JS/CSS: catches feed/video link taps before TikTok's router, hides feed nav entries, freezes feed pages, adds a device-width viewport, single-pane messages, `__tokchat.diag()` |
 | `Sources/TokChat/VideoPlayer.swift` | The single-video sheet (embed player; the older `/embed/v2` view from the ⋯ menu if one won't play) |
+| `Sources/TokChat/ChatWatcher.swift` | Message notifications: compares chat-list snapshots from the page, background task + BGAppRefresh |
 | `Sources/TokChat/RootView.swift`, `SettingsView.swift`, `AppModel.swift` | SwiftUI shell: bottom bar, toasts, alerts, settings |
 
 **Settings**: site layout (Phone / Desktop zoomed out), single-pane chats on/off, sign out (clears TikTok's data),
 **Copy page diagnostics** (the messages page's layout outline, with no message text, used to tune the single-pane CSS after a TikTok redesign).
 
-**Not possible in a web wrapper**: push notifications for new messages (open the app to see them) and voice/video calls.
+**Not possible in a web wrapper**: TikTok's own push notifications (so notifications can be late, see above) and voice/video calls.
 
 ## Build and install (same workflow as YTP)
 Built on Linux with xtool + Swift 6.4.3 (swiftly) + the Darwin SDK. The IPA is unsigned: **KravaSign signs it on the phone.**

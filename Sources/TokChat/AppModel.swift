@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import SwiftUI
 import TokChatCore
+import UIKit
 import WebKit
 
 @MainActor
@@ -29,12 +30,32 @@ final class AppModel {
 
     init() {
         web.model = self
+        ChatWatcher.shared.model = self
+    }
+
+    /// A tapped message notification: show that conversation.
+    func openConversation(_ id: String?) {
+        showSettings = false
+        showSearch = false
+        playing = nil
+        Task {
+            if !onMessages {
+                web.load(Router.messagesURL)
+                try? await Task.sleep(for: .seconds(3))
+            }
+            guard let id else { return }
+            for _ in 0..<10 {
+                if await web.openConversation(id) { return }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
     }
 
     func start() {
         guard !started else { return }
         started = true
         web.load(Router.messagesURL)
+        ChatWatcher.shared.requestPermission()
         // Simulator screenshots (scripts/mac-sim-run.sh): open a link given as a launch argument.
         if let s = UserDefaults.standard.string(forKey: "tcOpenURL"), let url = URL(string: s) {
             Task {
@@ -68,7 +89,21 @@ final class AppModel {
 
     func play(_ video: VideoLink) {
         log.info("play \(video.id, privacy: .public) (\(video.kind.rawValue, privacy: .public))")
-        playing = PlayingVideo(link: video)
+        Task {
+            let reply = await web.replyContext()
+            playing = PlayingVideo(link: video, reply: reply)
+        }
+    }
+
+    /// The reply typed in the video player, sent in the chat the video came from.
+    func sendReply(_ text: String, quote: Bool) async {
+        switch await web.reply(text, quote: quote) {
+        case "sent": toast("Reply sent")
+        case "typed": toast("Your reply is in the message box: tap send")
+        default:
+            UIPasteboard.general.string = text
+            toast("Couldn't reach the chat, so your reply was copied")
+        }
     }
 
     func toast(_ text: String) {
@@ -103,6 +138,13 @@ final class AppModel {
 struct PlayingVideo: Identifiable {
     let id = UUID()
     let link: VideoLink
+    var reply: ReplyContext?
+}
+
+/// The chat a video was opened from: who to reply to, and whether the reply quotes the message with the video.
+struct ReplyContext {
+    let name: String
+    let quoted: Bool
 }
 
 struct PopupWindow: Identifiable {
@@ -141,6 +183,12 @@ final class Settings {
     var layout: LayoutMode {
         get { LayoutMode(rawValue: d.string(forKey: "layout") ?? "") ?? .phone }
         set { d.set(newValue.rawValue, forKey: "layout") }
+    }
+
+    /// Local notifications for new messages (see ChatWatcher).
+    var notifications: Bool {
+        get { d.object(forKey: "notifications") as? Bool ?? true }
+        set { d.set(newValue, forKey: "notifications") }
     }
 
     /// Single-pane chats on the phone layout.

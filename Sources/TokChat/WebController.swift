@@ -130,6 +130,27 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         if model?.chatOpen == true { showChatList() } else if webView.canGoBack { webView.goBack() } else { load(Router.messagesURL) }
     }
 
+    /// The open chat a video was opened from (nil when it wasn't opened from a chat).
+    func replyContext() async -> ReplyContext? {
+        let js = "return window.__tokchat ? window.__tokchat.replyInfo() : null"
+        guard let r = try? await webView.callAsyncJavaScript(js, arguments: [:], in: nil, contentWorld: .page),
+              let d = r as? [String: Any] else { return nil }
+        return ReplyContext(name: d["name"] as? String ?? "", quoted: d["quoted"] as? Bool ?? false)
+    }
+
+    /// Sends a reply in the open chat: "sent", "typed" (left in the composer), "no-editor" or "no-chat".
+    func reply(_ text: String, quote: Bool) async -> String {
+        let js = "return window.__tokchat ? await window.__tokchat.reply(text, quote) : 'no-chat'"
+        let r = try? await webView.callAsyncJavaScript(js, arguments: ["text": text, "quote": quote], in: nil, contentWorld: .page)
+        return r as? String ?? "no-chat"
+    }
+
+    /// Opens a conversation from a notification (if its row is on the page; otherwise the chat list shows).
+    func openConversation(_ id: String) async -> Bool {
+        let js = "return window.__tokchat ? window.__tokchat.openConversation(id) : false"
+        return (try? await webView.callAsyncJavaScript(js, arguments: ["id": id], in: nil, contentWorld: .page)) as? Bool ?? false
+    }
+
     func diagnostics() async -> String {
         let native = "app \(AppInfo.versionLine)\nios \(UIDevice.current.systemVersion) layout \(Settings.shared.layout.rawValue) fixes \(Settings.shared.layoutFixes)\n"
         let page = (try? await webView.evaluateJavaScript("window.__tokchat ? window.__tokchat.diag() : 'scripts not loaded'")) as? String
@@ -313,6 +334,12 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
                 log.info("link tap \(s, privacy: .public)")
                 open(url)
             }
+        case "convs":
+            let items = (body["items"] as? [[String: Any]] ?? []).compactMap { d -> Conversation? in
+                guard let id = d["id"] as? String else { return nil }
+                return Conversation(id: id, name: d["name"] as? String ?? "", preview: d["preview"] as? String ?? "")
+            }
+            ChatWatcher.shared.update(items)
         case "state":
             model?.onMessages = body["messages"] as? Bool ?? false
             model?.chatOpen = body["chatOpen"] as? Bool ?? false
