@@ -51,6 +51,10 @@ final class ChatWatcher: NSObject, UNUserNotificationCenterDelegate {
 
     func requestPermission() {
         guard enabled else { return }
+        #if targetEnvironment(simulator)
+        // Test runs: the system prompt can't be answered in a headless Simulator and covers the screenshots.
+        if UserDefaults.standard.bool(forKey: "tcNoPrompt") { return }
+        #endif
         Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) }
     }
 

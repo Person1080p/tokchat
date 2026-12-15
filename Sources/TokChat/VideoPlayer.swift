@@ -92,9 +92,11 @@ struct VideoPlayerSheet: View {
             } else {
                 Label("Swipe up to reply to \(replyName)", systemImage: "chevron.up")
                     .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
                     .background(.ultraThinMaterial, in: Capsule())
-                    .padding(.bottom, 18)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity)
+                    .background(Color.black)
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 8).onEnded { v in
                         if v.translation.height < -24 { startReply() }
@@ -134,9 +136,9 @@ struct VideoPlayerSheet: View {
                     .background(Color.black)
                 }
             }
-            .ignoresSafeArea(edges: replying ? Edge.Set() : Edge.Set.bottom)
-            .overlay(alignment: .bottom) { if !replying { replyBar } }
-            .safeAreaInset(edge: .bottom, spacing: 0) { if replying { replyBar } }
+            // The player stays above the home indicator (its seek bar and buttons are at its very bottom), and the
+            // reply strip sits below it rather than over those controls.
+            .safeAreaInset(edge: .bottom, spacing: 0) { replyBar }
             .background(Color.black)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.black, for: .navigationBar)
@@ -262,6 +264,11 @@ struct PlayerWebView: UIViewRepresentable {
             swipe.delegate = context.coordinator
             wv.addGestureRecognizer(swipe)
         }
+        // Pinch to zoom into the video; it springs back when the fingers lift. (The page itself doesn't zoom.)
+        let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pinched(_:)))
+        pinch.delegate = context.coordinator
+        pinch.cancelsTouchesInView = false
+        wv.addGestureRecognizer(pinch)
         context.coordinator.home = url
         #if targetEnvironment(simulator)
         WebController.debugPlayer = wv
@@ -279,7 +286,7 @@ struct PlayerWebView: UIViewRepresentable {
     static func framePage(_ url: URL) -> String {
         let src = url.absoluteString.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
         return """
-        <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+        <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
         <style>html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
         iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }</style></head>
         <body><iframe src="\(src)" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen></iframe></body></html>
@@ -320,6 +327,28 @@ struct PlayerWebView: UIViewRepresentable {
         var home: URL?
 
         @objc func swiped() { onSwipeUp?() }
+
+        private var pinchStart = CGPoint.zero
+        /// Zooms the whole player view about the pinch, following the fingers; back to normal size on release.
+        @objc func pinched(_ g: UIPinchGestureRecognizer) {
+            guard let v = g.view, let host = v.superview else { return }
+            switch g.state {
+            case .began:
+                pinchStart = g.location(in: host)
+                v.layer.zPosition = 1
+            case .changed:
+                guard g.numberOfTouches >= 2 else { return }
+                let s = min(max(g.scale, 1), 5)
+                let p = g.location(in: host), c = CGPoint(x: v.center.x, y: v.center.y)
+                let t = CGPoint(x: p.x - c.x - s * (pinchStart.x - c.x), y: p.y - c.y - s * (pinchStart.y - c.y))
+                v.transform = CGAffineTransform(translationX: t.x, y: t.y).scaledBy(x: s, y: s)
+            default:
+                UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
+                               options: [.allowUserInteraction, .beginFromCurrentState]) {
+                    v.transform = .identity
+                } completion: { _ in v.layer.zPosition = 0 }
+            }
+        }
 
         // The player keeps its own taps and scrubbing; the swipe is recognized alongside them.
         nonisolated func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }

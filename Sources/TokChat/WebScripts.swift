@@ -126,11 +126,12 @@ enum WebScripts {
       window.addEventListener('keydown', (e) => { if (isFeedNow() && stopKeys.has(e.key)) block(e); }, true);
 
       // 3. Viewport for the phone layout (the desktop site has none, so WebKit would lay it out 980px wide).
+      // Not zoomable: no pinch or double-tap zoom, and no zooming in when the message box takes focus.
       function setViewport() {
         if (!cfg.phone || !document.head) return;
         let m = document.querySelector('meta[name="viewport"]');
         if (!m) { m = document.createElement('meta'); m.name = 'viewport'; document.head.appendChild(m); }
-        const want = 'width=device-width, initial-scale=1, viewport-fit=cover';
+        const want = 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
         if (m.content !== want) m.content = want;
       }
 
@@ -440,6 +441,84 @@ enum WebScripts {
           }
         }, 400);
       }, { capture: true, passive: true });
+
+      // Swipe a message right to reply to it (TikTok's own reply button, which the desktop page shows on hover).
+      // The message follows the finger with a reply arrow beside it; past the threshold, letting go starts the reply
+      // and puts the cursor in the message box.
+      const SWIPE_AT = 64;
+      let sw = null, swIcon = null;
+      const swipeItem = (el) => root.classList.contains('tc-chat-open') || !narrow()
+        ? el && el.closest && el.closest('[data-e2e="dm-new-chat-item"]') : null;
+      const swipeIcon = () => {
+        if (swIcon && swIcon.isConnected) return swIcon;
+        swIcon = document.createElement('div');
+        swIcon.id = 'tokchat-swipe';
+        swIcon.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" ' +
+          'stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
+        swIcon.style.cssText = 'position:fixed;z-index:2147483647;width:32px;height:32px;margin:-16px 0 0 -16px;border-radius:50%;' +
+          'display:none;align-items:center;justify-content:center;color:#fff;background:rgba(120,120,128,.45);pointer-events:none;' +
+          'transition:transform .12s, background-color .12s';
+        document.body.appendChild(swIcon);
+        return swIcon;
+      };
+      const swipeEnd = (fire) => {
+        const s = sw; sw = null;
+        if (!s || !s.on) return;
+        const c = s.content;
+        c.style.transition = 'transform .2s ease-out'; c.style.transform = '';
+        setTimeout(() => { c.style.transition = ''; c.style.willChange = ''; }, 220);
+        if (swIcon) swIcon.style.display = 'none';
+        if (!fire) return;
+        const b = s.item.querySelector('[data-e2e="dm-new-reply-btn"]');
+        if (!b) return;
+        b.click();
+        // Still inside the touch's user gesture, so iOS brings up the keyboard.
+        const ed = findEditor(findChat());
+        if (ed) {
+          ed.focus();
+          if (ed.isContentEditable) {
+            const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false);
+            const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+          }
+        }
+      };
+      window.addEventListener('touchstart', (e) => {
+        swipeEnd(false);
+        const it = e.touches.length === 1 ? swipeItem(e.target) : null;
+        if (!it || e.target.closest('input, textarea, [contenteditable="true"], video')) return;
+        const t = e.touches[0];
+        sw = { item: it, x: t.clientX, y: t.clientY, on: false, dx: 0,
+               content: it.firstElementChild || it };
+      }, { capture: true, passive: true });
+      window.addEventListener('touchmove', (e) => {
+        if (!sw) return;
+        const t = e.touches[0];
+        if (!t || e.touches.length > 1) { swipeEnd(false); return; }
+        const dx = t.clientX - sw.x, dy = t.clientY - sw.y;
+        if (!sw.on) {
+          if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) { sw = null; return; }  // scrolling the chat
+          // Mostly sideways from the start: keep the chat from scrolling while it's decided.
+          if (dx < 10 || dx < Math.abs(dy) * 1.4) { if (dx > Math.abs(dy)) e.preventDefault(); return; }
+          sw.on = true;
+          sw.content.style.willChange = 'transform';
+        }
+        e.preventDefault();
+        sw.dx = Math.max(0, dx);
+        const shift = sw.dx < SWIPE_AT ? sw.dx : SWIPE_AT + (sw.dx - SWIPE_AT) * 0.25;
+        sw.content.style.transform = 'translateX(' + shift.toFixed(1) + 'px)';
+        const bubble = sw.item.querySelector('[class*="DivMessageHorizontalContainer"]') || sw.item;
+        const r = bubble.getBoundingClientRect(), icon = swipeIcon(), ready = sw.dx >= SWIPE_AT;
+        icon.style.display = 'flex';
+        icon.style.left = Math.max(22, Math.min(shift - 6, SWIPE_AT - 10)) + 'px';
+        icon.style.top = (r.top + r.height / 2) + 'px';
+        icon.style.opacity = Math.min(1, sw.dx / SWIPE_AT).toFixed(2);
+        icon.style.transform = ready ? 'scale(1.12)' : 'scale(' + (0.6 + 0.4 * Math.min(1, sw.dx / SWIPE_AT)).toFixed(2) + ')';
+        icon.style.backgroundColor = ready ? 'rgba(254,44,85,.9)' : 'rgba(120,120,128,.45)';
+        if (ready && !sw.buzzed) { sw.buzzed = true; post({ type: 'haptic' }); }
+        if (!ready) sw.buzzed = false;
+      }, { capture: true, passive: false });
+      window.addEventListener('touchend', () => { swipeEnd(!!(sw && sw.on && sw.dx >= SWIPE_AT)); }, { capture: true, passive: true });
+      window.addEventListener('touchcancel', () => swipeEnd(false), { capture: true, passive: true });
 
       let queued = false;
       const stats = { passes: 0, ms: 0, max: 0 };

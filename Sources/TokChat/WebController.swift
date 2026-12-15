@@ -376,6 +376,9 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
             model?.chatOpen = body["chatOpen"] as? Bool ?? false
             model?.listReady = body["listReady"] as? Bool ?? false
             if model?.listReady == true { scheduleSnapshot() }
+        case "haptic":
+            // A message swiped far enough to reply to it.
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
         default:
             break
         }

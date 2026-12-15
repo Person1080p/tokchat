@@ -26,6 +26,11 @@ Linked videos play one at a time, and the For You page can't be opened, so there
   page's localStorage) and fills them into rows that are still blank.
 - **Reply from a video**: a video opened from a chat says "Swipe up to reply to <name>". Swipe up on the video (or
   that strip), type, and send: the reply goes to that chat, quoting the message with the video.
+- **Swipe to reply**: swipe a message right (it follows your finger, with a reply arrow) and let go to reply to it,
+  with the cursor in the message box.
+- **No zooming** in the chat list or chats (pinch, double tap, or the message box taking focus). In the video player,
+  pinch to zoom into the video; it springs back when you let go. The player stays above the home indicator, with the
+  reply strip below its controls.
 - **Message notifications** (local, no push server): new messages are noticed in the chat list right away while the
   app is open, for ~30 s after leaving it, and then on iOS background refreshes (iOS picks the times, usually 15+
   minutes apart). Tapping one opens the conversation. Settings > New message notifications turns them off.
@@ -36,7 +41,7 @@ Linked videos play one at a time, and the For You page can't be opened, so there
 |---|---|
 | `Sources/TokChatCore/Router.swift` | Foundation-only URL routing: feed / video / short link / messages / auth / external. Unit-tested on Linux. |
 | `Sources/TokChat/WebController.swift` | The one WKWebView. Cancels feed + video navigations, watches `webView.url` for in-page (pushState) changes, resolves short links, opens sign-in popups, sends other sites to Safari. Uses a desktop Safari user agent because TikTok only serves messages to desktop browsers. |
-| `Sources/TokChat/WebScripts.swift` | Injected JS/CSS: catches feed/video link taps before TikTok's router, hides feed nav entries, freezes feed pages, adds a device-width viewport, single-pane messages, `__tokchat.diag()` |
+| `Sources/TokChat/WebScripts.swift` | Injected JS/CSS: catches feed/video link taps before TikTok's router, hides feed nav entries, freezes feed pages, adds a device-width, non-zoomable viewport, swipe-to-reply on messages, single-pane messages, `__tokchat.diag()` |
 | `Sources/TokChat/VideoPlayer.swift` | The single-video sheet (embed player framed in an iframe; the older `/embed/v2` view from the ⋯ menu), swipe-up reply, frame guard |
 | `Sources/TokChat/CommentsView.swift` | Native comments sheet (TikTok comment API through the main web view) |
 | `Sources/TokChat/ChatWatcher.swift` | Message notifications: compares chat-list snapshots from the page, background task + BGAppRefresh |
@@ -68,6 +73,7 @@ updates install in place (the bundle id is `com.tokchat.app`, and every build nu
 ./scripts/mac-sim-run.sh --os 27.0 --url https://www.tiktok.com/@scout2015/video/6718335390845095173
 ```
 Screenshots land in `.sim-shots/<os>/` (gitignored). Links are passed as the `-tcOpenURL` launch argument.
+Launch with `-tcNoPrompt YES` to skip the notification permission prompt (a headless Simulator can't answer it).
 Simulator builds also run `Documents/tc-eval.js` from the app's data container in the page (an async function body; a first line `//player` targets the video player)
 and write the result to `Documents/tc-eval.out`, for inspecting a signed-in page from the host.
 
