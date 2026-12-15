@@ -74,7 +74,7 @@ struct VideoPlayerSheet: View {
         return { startReply() }
     }
 
-    /// Swipe up (on the video or this strip) to reply to the chat the video came from.
+    /// Swipe up on the video to reply to the chat the video came from (no banner says so: the player stays clear).
     @ViewBuilder private var replyBar: some View {
         if reply != nil {
             if replying {
@@ -102,21 +102,6 @@ struct VideoPlayerSheet: View {
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(.black)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else {
-                Label("Swipe up to reply to \(replyName)", systemImage: "chevron.up")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                    .glassCapsule()  // not interactive glass: that takes the touches the tap and swipe below need
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity)
-                    .background(Color.black)
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 8).onEnded { v in
-                        if v.translation.height < -24 { startReply() }
-                    })
-                    .onTapGesture(perform: startReply)
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { startReply() }
             }
         }
     }

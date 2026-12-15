@@ -26,6 +26,9 @@ struct RootView: View {
                         .progressViewStyle(.linear)
                         .frame(height: 2)
                         .transition(.opacity)
+                } else if model.covering {
+                    // The page has loaded but the chats are still coming in.
+                    LoadingBar().transition(.opacity)
                 }
                 if let err = model.loadError {
                     LoadErrorView(message: err) { model.web.webView.reload() }
@@ -39,22 +42,6 @@ struct RootView: View {
                 .opacity(barHidden ? 0 : 1)
                 .allowsHitTesting(!barHidden)
                 .accessibilityHidden(barHidden)
-        }
-        .overlay(alignment: .topLeading) {
-            if model.chatOpen {
-                Button { model.web.showChatList() } label: {
-                    Image(systemName: "chevron.backward")
-                        .font(.system(size: 18, weight: .semibold))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .glassCircle()
-                .padding(.leading, 10)
-                .padding(.top, 18)
-                .accessibilityLabel("Chats")
-                .transition(.scale(scale: 0.6).combined(with: .opacity))
-            }
         }
         .animation(.smooth(duration: 0.35), value: model.chatOpen)
         .animation(.smooth(duration: 0.25), value: keyboardUp)
@@ -109,18 +96,6 @@ struct RootView: View {
             keyboardUp = false
         }
         .task { model.start() }
-        .task {
-            // The saved chat list stays up until the live one is drawn (or something else is on screen).
-            guard model.launchSnapshot != nil else { return }
-            for _ in 0..<48 {
-                try? await Task.sleep(for: .milliseconds(250))
-                if model.listReady || model.chatOpen || model.playing != nil || model.loadError != nil { break }
-                // Another page (the login page when signed out, a profile from a link) has loaded instead.
-                if !model.onMessages && !model.isLoading && model.web.webView.url != nil { break }
-            }
-            try? await Task.sleep(for: .milliseconds(250))
-            withAnimation(.easeOut(duration: 0.25)) { model.launchSnapshot = nil }
-        }
     }
 
     /// The page's bottom insets: the list ends above the floating tab bar, a chat above the home indicator (or the
@@ -148,11 +123,8 @@ struct BottomBar: View {
             item("Chats", model.onMessages ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right") {
                 model.web.goMessages()
             }
-            item("Back", "chevron.backward", enabled: model.canGoBack || model.chatOpen || !model.onMessages) {
-                model.web.back()
-            }
             item("Find", "magnifyingglass") { model.showSearch = true }
-            item("Reload", "arrow.clockwise") { model.web.webView.reload() }
+            item("Reload", "arrow.clockwise") { model.reload() }
             item("Settings", "gearshape") { model.showSettings = true }
         }
         .padding(.horizontal, 6)
@@ -238,6 +210,25 @@ struct PopupSheet: View {
         }
     }
 }
+/// A thin bar with a segment sweeping across: loading of unknown length.
+struct LoadingBar: View {
+    @State private var phase: CGFloat = -0.4
+    var body: some View {
+        GeometryReader { g in
+            Capsule()
+                .fill(.tint)
+                .frame(width: g.size.width * 0.35)
+                .offset(x: phase * g.size.width)
+                .onAppear {
+                    withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: false)) { phase = 1.05 }
+                }
+        }
+        .frame(height: 2)
+        .clipped()
+        .accessibilityLabel("Loading")
+    }
+}
+
 struct LaunchSnapshotView: View {
     let image: UIImage
     var body: some View {
@@ -250,7 +241,7 @@ struct LaunchSnapshotView: View {
                 Label("Updating", systemImage: "arrow.triangle.2.circlepath")
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .glassCapsule()
                     .padding(.top, 10)
             }
             .contentShape(Rectangle())

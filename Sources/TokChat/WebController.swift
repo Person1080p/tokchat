@@ -111,6 +111,10 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
             guard let self, !Task.isCancelled, let m = self.model, m.listReady, !m.chatOpen,
                   m.playing == nil, m.popup == nil, !m.showSettings, UIApplication.shared.applicationState != .background,
                   self.webView.window != nil else { return }
+            // Only the list at rest (scrolled to the top, nothing over it): a picture taken mid-update came out shifted.
+            let ok = (try? await self.webView.callAsyncJavaScript("return !!(window.__tokchat && window.__tokchat.snapshotOK())",
+                                                                  arguments: [:], in: nil, contentWorld: .page)) as? Bool
+            guard ok == true, !Task.isCancelled else { return }
             do {
                 let image = try await self.webView.takeSnapshot(configuration: nil)
                 ListSnapshot.save(image)
@@ -329,6 +333,8 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         log.error("web content process terminated, reloading")
+        // iOS ended the page (usually while the app was in the background): the saved chat list covers the reload.
+        model?.coverWithSnapshot()
         webView.reload()
     }
 
@@ -417,8 +423,16 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
             model?.listReady = body["listReady"] as? Bool ?? false
             if model?.listReady == true { scheduleSnapshot() }
         case "haptic":
-            // A message swiped far enough to reply to it.
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            // A message swiped far enough to reply to it (light), or held for its menu (medium).
+            UIImpactFeedbackGenerator(style: body["style"] as? String == "medium" ? .medium : .light).impactOccurred()
+        case "copy":
+            // From the message menu: the message's text or its video's link.
+            if let text = body["text"] as? String, !text.isEmpty {
+                UIPasteboard.general.string = text
+                model?.toast(body["what"] as? String ?? "Copied")
+            }
+        case "limitPassed":
+            log.info("passed TikTok's daily limit screen")
         default:
             break
         }

@@ -88,8 +88,55 @@ enum WebScripts {
     /* TikTok makes the chat as tall as the window, which pushed the message box out of the shorter pane. */
     html.tc-msg.tc-chat-open [data-tc="pane"] [data-e2e="dm-new-chatbox"] { height: auto !important; max-height: 100% !important; align-self: stretch !important; }
     html.tc-hide-nav body { padding-bottom: var(--tc-list-bottom, 0px) !important; }
-    /* Room for the app's back button in the chat header. */
-    html.tc-msg.tc-chat-open [data-tc-hdr] { padding-left: 52px !important; }
+    /* Messages: no text selection or link previews on a long press (TokChat's message menu opens instead), and no
+       hover buttons beside a message (the menu and the swipe to reply do their work; they stay clickable). */
+    html.tc-chat-open [data-e2e="dm-new-message-list"], html.tc-chat-open [data-e2e="dm-new-message-list"] * {
+      -webkit-user-select: none !important; user-select: none !important; -webkit-touch-callout: none !important;
+    }
+    html.tc-chat-open [data-e2e="dm-new-chat-item"] [class*="DivActions"] { visibility: hidden !important; }
+    /* TikTok's own popovers while the message menu works through them (a reaction, delete or report). */
+    html.tc-ghost [class*="TUXPopover-popover"] { opacity: 0 !important; }
+    /* TikTok's daily limit dialog while TokChat enters its passcode. */
+    .tc-limit { opacity: 0 !important; }
+
+    /* The message menu (press and hold a message). */
+    #tcm { position: fixed; inset: 0; z-index: 2147483646; -webkit-user-select: none; user-select: none;
+      font: 17px -apple-system, system-ui, sans-serif; color: #fff; -webkit-tap-highlight-color: transparent; }
+    #tcm .tcm-back { position: absolute; inset: 0; background: rgba(0, 0, 0, .42);
+      -webkit-backdrop-filter: blur(20px) saturate(140%); backdrop-filter: blur(20px) saturate(140%);
+      opacity: 0; transition: opacity .25s ease; }
+    #tcm.tcm-on .tcm-back { opacity: 1; }
+    #tcm .tcm-msg { position: fixed; overflow: hidden; pointer-events: none; will-change: transform;
+      transition: transform .42s cubic-bezier(.2, .9, .25, 1.08); filter: drop-shadow(0 10px 28px rgba(0, 0, 0, .5)); }
+    #tcm .tcm-glass { background: rgba(58, 58, 64, .58); -webkit-backdrop-filter: blur(28px) saturate(180%);
+      backdrop-filter: blur(28px) saturate(180%); border: .5px solid rgba(255, 255, 255, .2);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), 0 12px 32px rgba(0, 0, 0, .38); }
+    #tcm .tcm-react, #tcm .tcm-acts { position: fixed; opacity: 0; transform: scale(.5);
+      transition: transform .38s cubic-bezier(.2, .9, .3, 1.2), opacity .2s ease; }
+    #tcm.tcm-on .tcm-react, #tcm.tcm-on .tcm-acts { opacity: 1; transform: none; }
+    #tcm .tcm-react { border-radius: 30px; padding: 5px 6px; display: grid; grid-template-columns: repeat(7, 42px); gap: 0; }
+    #tcm .tcm-react.tcm-all { grid-template-columns: repeat(6, 42px); border-radius: 24px; }
+    #tcm .tcm-react button { width: 42px; height: 42px; border: 0; padding: 0; background: none; border-radius: 50%;
+      font-size: 27px; line-height: 42px; color: #fff; transition: transform .15s ease, background-color .15s ease; }
+    #tcm .tcm-react button:active { transform: scale(1.3); background: rgba(255, 255, 255, .16); }
+    #tcm .tcm-react .tcm-more { font-size: 22px; font-weight: 600; color: rgba(255, 255, 255, .75); }
+    #tcm .tcm-acts { width: 250px; border-radius: 16px; overflow: hidden; }
+    #tcm .tcm-acts button { display: flex; align-items: center; justify-content: space-between; width: 100%;
+      padding: 0 16px; height: 46px; border: 0; background: none; color: #fff; font: inherit; text-align: left; }
+    #tcm .tcm-acts button + button { border-top: .5px solid rgba(255, 255, 255, .14); }
+    #tcm .tcm-acts button:active { background: rgba(255, 255, 255, .14); }
+    #tcm .tcm-acts button.tcm-red { color: #ff453a; }
+    #tcm .tcm-acts svg { width: 20px; height: 20px; flex: none; }
+    #tcm .tcm-alert { position: fixed; left: 50%; top: 50%; width: 270px; margin-left: -135px; border-radius: 16px;
+      overflow: hidden; text-align: center; transform: translateY(-50%) scale(1.1); opacity: 0;
+      transition: transform .3s cubic-bezier(.2, .9, .3, 1.1), opacity .2s ease; }
+    #tcm.tcm-on .tcm-alert { transform: translateY(-50%); opacity: 1; }
+    #tcm .tcm-alert p { margin: 0; padding: 18px 16px 16px; font-size: 15px; line-height: 1.35; }
+    #tcm .tcm-alert b { display: block; font-size: 17px; margin-bottom: 4px; }
+    #tcm .tcm-alert div { display: flex; border-top: .5px solid rgba(255, 255, 255, .16); }
+    #tcm .tcm-alert button { flex: 1; height: 44px; border: 0; background: none; color: #0a84ff; font: inherit; }
+    #tcm .tcm-alert button + button { border-left: .5px solid rgba(255, 255, 255, .16); }
+    #tcm .tcm-alert button.tcm-red { color: #ff453a; font-weight: 600; }
     /* "Replying to" above the message box: slides in, and its × is a finger-sized target (TikTok's is 16px). */
     [data-e2e="dm-new-ref-message"] { animation: tc-rise .28s cubic-bezier(.2, .9, .3, 1); }
     [data-e2e="dm-new-ref-close-btn"] { position: relative !important; }
@@ -219,8 +266,6 @@ enum WebScripts {
           if (chat) marks.set(open ? upTo(list, chat) : upTo(chat, list), 'away');
           marks.set(pane, 'pane');
           markScroller(list);
-          const hdr = open && chat.querySelector('[data-e2e="dm-new-chat-nickname"]');
-          if (hdr) { let h = hdr; while (h.parentElement && h.parentElement !== chat) h = h.parentElement; if (h.parentElement === chat && !h.hasAttribute('data-tc-hdr')) h.setAttribute('data-tc-hdr', ''); }
           for (let a = pane.parentElement; a && a !== document.documentElement; a = a.parentElement) anc.add(a);
           if (!root.style.getPropertyValue('--tc-bg')) {
             const bg = getComputedStyle(document.body).backgroundColor;
@@ -230,6 +275,7 @@ enum WebScripts {
         applyMarks(marks, anc);
         root.classList.toggle('tc-msg', !!(list && narrow()));
         root.classList.toggle('tc-chat-open', open);
+        if (!open && menu) closeMenu();
       }
       // The chat list's scrolling box (padded at the bottom for the floating tab bar). Looked up once per list.
       function markScroller(list) {
@@ -276,8 +322,49 @@ enum WebScripts {
         styleEl.textContent = cfg.css || '';
         (document.head || document.documentElement).appendChild(styleEl);
       }
+      // TikTok's daily screen-time limit ("Ready to close TikTok?") asks for a passcode that the same dialog prints.
+      // TokChat has no feeds to limit, so it enters the code and goes back to the page, out of sight.
+      let limitAt = 0;
+      function passLimit() {
+        if (Date.now() - limitAt < 1500) return;
+        for (const inp of document.querySelectorAll('input')) {
+          if (inp.closest('[data-tc="pane"], #tcm')) continue;
+          let box = inp, code = '';
+          for (let i = 0; i < 10 && box.parentElement && !code; i++) {
+            box = box.parentElement;
+            const t = box.textContent || '';
+            if (t.length > 3000) break;
+            const m = /passcode\D{0,16}?(\d{4,8})/i.exec(t);
+            if (m) code = m[1];
+          }
+          if (!code) continue;
+          limitAt = Date.now();
+          const dialog = inp.closest('[role="dialog"], [class*="Modal"], [class*="modal"]') || box;
+          dialog.classList.add('tc-limit');
+          const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          inp.focus({ preventScroll: true });
+          setValue.call(inp, code);
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          inp.dispatchEvent(new Event('change', { bubbles: true }));
+          let tries = 0;
+          const press = () => {
+            let scope = dialog, btn = null;
+            for (let i = 0; i < 4 && scope && !btn; i++, scope = scope.parentElement) {
+              btn = [...scope.querySelectorAll('button, [role="button"]')].find((b) =>
+                /return|continue|unlock|confirm|^ok$/i.test((b.textContent || '').trim()) && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+            }
+            if (btn) { btn.click(); inp.blur(); post({ type: 'limitPassed' }); return; }
+            if (++tries < 12) setTimeout(press, 150);
+            else dialog.classList.remove('tc-limit');
+          };
+          setTimeout(press, 120);
+          return;
+        }
+      }
+
       function layout() {
         ensureStyle();
+        passLimit();
         setViewport();
         root.classList.toggle('tc-phone', !!cfg.phone);
         root.classList.toggle('tc-feed', isFeedNow());
@@ -609,6 +696,233 @@ enum WebScripts {
       window.addEventListener('touchend', () => { swipeEnd(!!(sw && sw.on && sw.dx >= SWIPE_AT)); }, { capture: true, passive: true });
       window.addEventListener('touchcancel', () => swipeEnd(false), { capture: true, passive: true });
 
+      // Press and hold a message: an iMessage-style menu instead of iOS's text selection. The message lifts over the
+      // blurred chat with a row of reactions above it and Reply / Copy / Delete below. TikTok's own (hidden) hover
+      // buttons do the work, so reacting, deleting and reporting go through the page as a click on them would.
+      const PRESS_MS = 420;
+      const EMOJI = ['❤️', '😂', '😡', '😭', '👍', '🤔', '🎉', '🤗', '😳', '😱', '🤪', '🙈'];
+      const ICON = {
+        reply: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+        copy: '<rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/>',
+        link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+        trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/>',
+        flag: '<path d="M4 22V4"/><path d="M4 4h13l-2 4.5L17 13H4"/>',
+      };
+      // The menu's taps act on touchend: on iOS the first tap on a page that reacts to hover can become a hover with no
+      // click, and touchend is a user gesture (so Reply can bring up the keyboard). Clicks still work without touch.
+      const tapOn = (el, fn) => {
+        // Not preventDefault on touchend: WebKit then no longer counts the tap as one that may show the keyboard. The
+        // click that may follow is ignored instead.
+        let t0 = null, done = 0;
+        el.addEventListener('touchstart', (e) => { const t = e.touches[0]; t0 = e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null; }, { passive: true });
+        el.addEventListener('touchmove', (e) => { const t = e.touches[0]; if (t0 && t && Math.hypot(t.clientX - t0.x, t.clientY - t0.y) > 10) t0 = null; }, { passive: true });
+        el.addEventListener('touchend', (e) => {
+          if (!t0) return;
+          t0 = null; done = Date.now();
+          const p = e.changedTouches[0];
+          fn(e, document.elementFromPoint(p.clientX, p.clientY) || e.target);
+        }, { passive: true });
+        el.addEventListener('click', (e) => { if (Date.now() - done > 800) fn(e, e.target); });
+      };
+      const svg = (k) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICON[k] + '</svg>';
+      let press = null, menu = null;
+      const msgBubble = (item) => {
+        const b = item.querySelector('[data-e2e="dm-new-message-text"], [data-e2e="dm-new-shared-video"]');
+        if (b) return b;
+        const row = item.querySelector('[class*="DivMessageHorizontalContainer"]');
+        if (!row) return item;
+        const kids = [...row.children].filter((k) => k.tagName !== 'A' && !k.matches('[data-e2e="dm-warning"], [class*="DivActions"]') &&
+          k.getBoundingClientRect().width > 0);
+        return (kids[0] && (kids[0].firstElementChild || kids[0])) || row;
+      };
+      const isMine = (item) => {
+        const row = item.querySelector('[class*="DivMessageHorizontalContainer"]');
+        return !!row && getComputedStyle(row).flexDirection === 'row-reverse';
+      };
+      const msgText = (item) => {
+        const t = item.querySelector('[data-e2e="dm-new-message-text"]');
+        return t ? (t.innerText || t.textContent || '').trim() : '';
+      };
+      const msgLink = (item) => {
+        const a = item.querySelector('[data-e2e="dm-new-shared-video"] a[href], a[href*="/video/"], a[href*="/photo/"]');
+        return a ? a.href : '';
+      };
+      const stripClone = (el) => {
+        for (const n of [el, ...el.querySelectorAll('*')]) { n.removeAttribute('id'); n.removeAttribute('data-e2e'); n.removeAttribute('data-tc'); }
+        return el;
+      };
+      function closeMenu(then) {
+        const m = menu; menu = null;
+        if (!m) { if (then) then(); return; }
+        m.el.classList.remove('tcm-on');
+        m.lift.style.transform = 'translate(0px, 0px) scale(1)';
+        setTimeout(() => { m.bubble.style.visibility = m.vis; m.el.remove(); }, 300);
+        if (then) then();
+      }
+      // Works a TikTok hover button: its popover stays out of sight while the menu item is picked from it.
+      const viaPopover = (btn, pick) => {
+        if (!btn) return;
+        root.classList.add('tc-ghost');
+        btn.click();
+        let tries = 0;
+        const step = () => {
+          const target = pick();
+          if (target) { target.click(); setTimeout(() => root.classList.remove('tc-ghost'), 350); return; }
+          if (++tries < 20) { setTimeout(step, 60); return; }
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+          root.classList.remove('tc-ghost');
+        };
+        setTimeout(step, 60);
+      };
+      function confirmAlert(m, title, text, label, act) {
+        m.lift.style.opacity = '0';
+        m.react.remove(); m.acts.remove();
+        const a = document.createElement('div');
+        a.className = 'tcm-alert tcm-glass';
+        a.innerHTML = '<p><b></b><span></span></p><div><button data-k="no">Cancel</button><button class="tcm-red" data-k="yes"></button></div>';
+        a.querySelector('b').textContent = title; a.querySelector('span').textContent = text;
+        a.querySelector('.tcm-red').textContent = label;
+        tapOn(a, (e, t) => {
+          const k = t.closest('button') && t.closest('button').dataset.k;
+          if (!k) return;
+          e.stopPropagation();
+          closeMenu(k === 'yes' ? act : null);
+        });
+        m.el.appendChild(a);
+      }
+      function openMenu(item) {
+        closeMenu();
+        swipeEnd(false); sw = null; tap = null;
+        const bubble = msgBubble(item);
+        const r = bubble.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4) return;
+        post({ type: 'haptic', style: 'medium' });
+        const mine = isMine(item), text = msgText(item), link = msgLink(item);
+        const el = document.createElement('div');
+        el.id = 'tcm';
+        el.innerHTML = '<div class="tcm-back"></div>';
+        const lift = document.createElement('div');
+        lift.className = 'tcm-msg';
+        const clone = stripClone(bubble.cloneNode(true));
+        clone.style.margin = '0'; clone.style.width = r.width + 'px'; clone.style.transform = 'none';
+        lift.appendChild(clone);
+        const react = document.createElement('div');
+        react.className = 'tcm-react tcm-glass';
+        const fill = (all) => {
+          react.classList.toggle('tcm-all', all);
+          react.innerHTML = (all ? EMOJI : EMOJI.slice(0, 6)).map((e) => '<button data-e="' + e + '">' + e + '</button>').join('') +
+            (all ? '' : '<button class="tcm-more" data-more="1">+</button>');
+        };
+        fill(false);
+        const acts = document.createElement('div');
+        acts.className = 'tcm-acts tcm-glass';
+        const items = [['reply', 'Reply', 'reply']];
+        if (text) items.push(['copy', 'Copy', 'copy']);
+        else if (link) items.push(['link', 'Copy Link', 'link']);
+        items.push(['delete', 'Delete', 'trash', true]);
+        if (!mine && item.querySelector('[data-e2e="dm-new-more-btn"]')) items.push(['report', 'Report', 'flag', true]);
+        acts.innerHTML = items.map(([k, label, icon, red]) =>
+          '<button data-a="' + k + '"' + (red ? ' class="tcm-red"' : '') + '><span>' + label + '</span>' + svg(icon) + '</button>').join('');
+        el.append(lift, react, acts);
+        document.body.appendChild(el);
+
+        // Layout: reactions above the message, actions below, all on screen (the message moves to make room).
+        const vw = innerWidth, vh = innerHeight, gap = 10, top0 = 10, bottom0 = vh - 44;
+        const rh = 52, ah = items.length * 46;
+        const h = Math.min(r.height, Math.max(60, bottom0 - top0 - rh - ah - 2 * gap));
+        const top = Math.max(top0 + rh + gap, Math.min(r.top, bottom0 - ah - gap - h));
+        lift.style.left = r.left + 'px'; lift.style.top = r.top + 'px';
+        lift.style.width = r.width + 'px'; lift.style.height = h + 'px';
+        lift.style.transformOrigin = (mine ? '100%' : '0%') + ' 50%';
+        lift.style.transform = 'translate(0px, 0px) scale(1)';
+        const side = (box, w) => {
+          const x = mine ? Math.min(vw - 8, r.right) - w : Math.max(8, r.left);
+          box.style.left = Math.max(8, Math.min(vw - 8 - w, x)) + 'px';
+          box.style.transformOrigin = (mine ? '100%' : '0%') + ' 100%';
+        };
+        const placeReact = () => {
+          side(react, react.offsetWidth);
+          react.style.top = (top - gap - react.offsetHeight) + 'px';
+        };
+        placeReact();
+        side(acts, 250);
+        acts.style.top = (top + h + gap) + 'px';
+        acts.style.transformOrigin = (mine ? '100%' : '0%') + ' 0%';
+        const vis = bubble.style.visibility;
+        bubble.style.visibility = 'hidden';
+        menu = { el, item, bubble, vis, lift, react, acts };
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          el.classList.add('tcm-on');
+          lift.style.transform = 'translate(0px, ' + (top - r.top).toFixed(1) + 'px) scale(1.03)';
+        }));
+
+        tapOn(el.querySelector('.tcm-back'), () => closeMenu());
+        tapOn(react, (e, t) => {
+          const b = t.closest('button');
+          if (!b) return;
+          if (b.dataset.more) { fill(true); placeReact(); return; }
+          const emoji = b.dataset.e;
+          closeMenu(() => viaPopover(item.querySelector('[data-e2e="dm-new-reaction-btn"]'), () =>
+            [...document.querySelectorAll('[class*="DivReactionPanel"] [class*="SpanReactionPanelEmoji"]')]
+              .find((s) => (s.textContent || '').trim() === emoji)));
+          post({ type: 'haptic' });
+        });
+        tapOn(acts, (e, t) => {
+          const b = t.closest('button');
+          if (!b) return;
+          const a = b.dataset.a;
+          if (a === 'reply') {
+            // Synchronous, inside the tap: iOS only brings up the keyboard for a focus during a user gesture.
+            const rb = item.querySelector('[data-e2e="dm-new-reply-btn"]');
+            closeMenu();
+            if (rb) rb.click();
+            const ed = findEditor(findChat());
+            if (ed) {
+              focusEditor(ed);
+              if (ed.isContentEditable) {
+                const rg = document.createRange(); rg.selectNodeContents(ed); rg.collapse(false);
+                const sel = getSelection(); sel.removeAllRanges(); sel.addRange(rg);
+              }
+            }
+          } else if (a === 'copy' || a === 'link') {
+            post({ type: 'copy', text: a === 'copy' ? text : link, what: a === 'copy' ? 'Copied' : 'Link copied' });
+            closeMenu();
+          } else if (a === 'delete') {
+            confirmAlert(menu, 'Delete message?', 'TikTok removes it from this chat.', 'Delete', () =>
+              viaPopover(item.querySelector('[data-e2e="dm-new-more-btn"]'), () => document.querySelector('[data-e2e="dm-new-delete-msg-btn"]')));
+          } else if (a === 'report') {
+            closeMenu(() => viaPopover(item.querySelector('[data-e2e="dm-new-more-btn"]'), () => document.querySelector('[data-e2e="dm-new-report-msg-btn"]')));
+          }
+        });
+      }
+      window.addEventListener('touchstart', (e) => {
+        if (press) { clearTimeout(press.timer); press = null; }
+        if (menu || e.touches.length !== 1 || !root.classList.contains('tc-chat-open')) return;
+        const t = e.touches[0];
+        if (t.clientX <= 28) return;
+        const item = e.target.closest && e.target.closest('[data-e2e="dm-new-chat-item"]');
+        if (!item || e.target.closest('input, textarea, [contenteditable="true"], video')) return;
+        press = { x: t.clientX, y: t.clientY, item, fired: false };
+        press.timer = setTimeout(() => { if (press) { press.fired = true; openMenu(press.item); } }, PRESS_MS);
+      }, { capture: true, passive: true });
+      window.addEventListener('touchmove', (e) => {
+        const t = e.touches[0];
+        if (press && !press.fired && t && Math.hypot(t.clientX - press.x, t.clientY - press.y) > 10) { clearTimeout(press.timer); press = null; }
+      }, { capture: true, passive: true });
+      const pressEnd = (e) => {
+        if (!press) return;
+        clearTimeout(press.timer);
+        if (press.fired && e.cancelable) e.preventDefault();  // no click (a video opening) when the finger lifts
+        press = null;
+      };
+      window.addEventListener('touchend', pressEnd, { capture: true, passive: false });
+      window.addEventListener('touchcancel', pressEnd, { capture: true, passive: false });
+      document.addEventListener('contextmenu', (e) => {
+        if (e.target.closest && e.target.closest('[data-e2e="dm-new-message-list"], #tcm')) e.preventDefault();
+      }, true);
+      // The chat changing under the menu (closed, another chat, the app going away) takes the menu with it.
+      document.addEventListener('visibilitychange', () => { if (document.hidden) closeMenu(); });
+
       let queued = false;
       const stats = { passes: 0, ms: 0, max: 0 };
       // requestAnimationFrame doesn't run while the app is in the background, where new messages still need noticing.
@@ -724,7 +1038,15 @@ enum WebScripts {
       window.__tokchat = {
         showList() { listForced = true; tapped = false; layout(); },
         relayout() { listForced = false; tapped = false; layout(); },
-        replyInfo, reply, openConversation, stats, go,
+        replyInfo, reply, openConversation, stats, go, closeMenu: () => closeMenu(),
+        // The chat list is in its resting place (top of the list, nothing open over it): good to picture for launch.
+        snapshotOK() {
+          if (root.classList.contains('tc-chat-open') || document.getElementById('tcm')) return false;
+          const rows = document.querySelectorAll('[data-e2e="dm-new-conversation-item"]');
+          const sc = document.querySelector('[data-tc-scroll]');
+          if (!rows.length || (sc && sc.scrollTop > 2) || (document.scrollingElement && document.scrollingElement.scrollTop > 2)) return false;
+          return rows[0].getBoundingClientRect().top < 140;
+        },
         resendConversations() { lastConvs = ''; sendConversations(); },
         diag,
       };

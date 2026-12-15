@@ -18,8 +18,11 @@ final class AppModel {
     var chatOpen = false
     /// The chat list is on screen with names (TikTok's or remembered ones).
     var listReady = false
-    /// The chat list as it last looked, shown at launch until the live page has drawn it.
+    /// The chat list as it last looked, shown over the page until the live list is drawn (at launch and whenever the
+    /// page reloads), so the screen is never black or TikTok's grey placeholder rows.
     var launchSnapshot: UIImage? = ListSnapshot.load()
+    /// Waiting for the live chat list (a loading bar shows, over the saved picture if there is one).
+    var covering = false
     var loadError: String?
 
     var playing: PlayingVideo?
@@ -30,6 +33,7 @@ final class AppModel {
     var showSearch = false
 
     @ObservationIgnored private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var coverTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
 
     init() {
@@ -55,9 +59,40 @@ final class AppModel {
         }
     }
 
+    /// Shows the saved chat list until the page has drawn the live one (or something else is on screen), at most 15 s.
+    func coverWithSnapshot() {
+        guard !chatOpen, playing == nil else { return }
+        if launchSnapshot == nil { launchSnapshot = ListSnapshot.load() }
+        listReady = false
+        covering = true
+        coverTask?.cancel()
+        coverTask = Task { [weak self] in
+            let started = Date()
+            while let self, !Task.isCancelled, Date().timeIntervalSince(started) < 15 {
+                try? await Task.sleep(for: .milliseconds(200))
+                if self.listReady || self.chatOpen || self.playing != nil || self.loadError != nil { break }
+                // Another page (the login page when signed out, a profile from a link) has loaded instead.
+                if Date().timeIntervalSince(started) > 1.5, !self.onMessages, !self.isLoading, self.web.webView.url != nil { break }
+            }
+            guard let self, !Task.isCancelled else { return }
+            try? await Task.sleep(for: .milliseconds(200))
+            withAnimation(.easeOut(duration: 0.3)) {
+                self.launchSnapshot = nil
+                self.covering = false
+            }
+        }
+    }
+
+    /// Reload button: the chat list's reload is covered like a launch.
+    func reload() {
+        if onMessages, !chatOpen { coverWithSnapshot() }
+        web.webView.reload()
+    }
+
     func start() {
         guard !started else { return }
         started = true
+        coverWithSnapshot()
         web.load(Router.messagesURL)
         ChatWatcher.shared.requestPermission()
         // Simulator screenshots (scripts/mac-sim-run.sh): open a link given as a launch argument.
