@@ -35,6 +35,12 @@ struct VideoPlayerSheet: View {
         replyFocused = true
     }
 
+    private func cancelReply() {
+        replyFocused = false
+        replyText = ""
+        withAnimation(.snappy) { replying = false }
+    }
+
     private func sendReply() {
         let text = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let reply else { return }
@@ -73,13 +79,20 @@ struct VideoPlayerSheet: View {
         if reply != nil {
             if replying {
                 HStack(alignment: .bottom, spacing: 10) {
+                    Button(action: cancelReply) {
+                        Image(systemName: "xmark").font(.system(size: 15, weight: .semibold))
+                            .frame(width: 40, height: 40).contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .glassCircle()
+                    .accessibilityLabel("Cancel reply")
                     TextField("Reply to \(replyName)", text: $replyText, axis: .vertical)
                         .lineLimit(1...5)
                         .focused($replyFocused)
                         .submitLabel(.send)
                         .onSubmit(sendReply)
                         .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(Color(white: 0.16), in: RoundedRectangle(cornerRadius: 20))
+                        .glassCapsule()
                     Button(action: sendReply) {
                         Image(systemName: "arrow.up.circle.fill").font(.system(size: 34))
                     }
@@ -87,13 +100,13 @@ struct VideoPlayerSheet: View {
                     .accessibilityLabel("Send reply")
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(.black.opacity(0.85))
+                .background(.black)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
                 Label("Swipe up to reply to \(replyName)", systemImage: "chevron.up")
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .glassCapsule()  // not interactive glass: that takes the touches the tap and swipe below need
                     .padding(.vertical, 6)
                     .frame(maxWidth: .infinity)
                     .background(Color.black)
@@ -111,7 +124,8 @@ struct VideoPlayerSheet: View {
     var body: some View {
         NavigationStack {
             PlayerWebView(url: useEmbed ? video.embedURL : video.playerURL, onSwipeUp: swipeAction,
-                          onFailed: { playerFailed = true }, onAction: handlePlayerTap) { url in
+                          onFailed: { playerFailed = true }, onAction: handlePlayerTap,
+                          onEdgeBack: { dismiss() }) { url in
                 // A tap on a creator, sound or "watch on TikTok" link: close and route it in the main view.
                 dismiss()
                 Task {
@@ -181,6 +195,8 @@ struct PlayerWebView: UIViewRepresentable {
     var onSwipeUp: (@MainActor () -> Void)?
     var onFailed: (@MainActor () -> Void)?
     var onAction: (@MainActor (String, URL?) -> Void)?
+    /// A swipe in from the left edge (closes the player).
+    var onEdgeBack: (@MainActor () -> Void)?
     let onOpen: @MainActor (URL) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onOpen: onOpen) }
@@ -213,6 +229,53 @@ struct PlayerWebView: UIViewRepresentable {
       };
       new MutationObserver(check).observe(document, { childList: true, subtree: true });
       document.addEventListener('DOMContentLoaded', check);
+
+      // Pinch zoom on the video itself (driven by the app's pinch recognizer): everything else fades while zooming.
+      let z = null;
+      const zoomTarget = () => {
+        const box = document.querySelector('[class*="EmbedPlayerContainer"]');
+        if (box && !box.querySelector('a, button, [class*="ControlArea"]')) return box;
+        const media = [...document.querySelectorAll('video, img, canvas')].map((el) => [el, el.getBoundingClientRect()])
+          .filter(([, r]) => r.width > 80 && r.height > 80).sort((a, b) => b[1].width * b[1].height - a[1].width * a[1].height);
+        if (!media.length) return null;
+        const v = document.querySelector('[class*="EmbedPlayerVideoWrapper"]');
+        return v || media[0][0];
+      };
+      window.__tcZoom = (phase, s, x, y) => {
+        if (phase === 'begin') {
+          if (z) return;
+          const el = zoomTarget();
+          if (!el) return;
+          const faded = [];
+          for (let a = el; a && a.parentElement && a !== document.body; a = a.parentElement) {
+            for (const sib of a.parentElement.children) {
+              if (sib === a || sib.contains(el) || /SCRIPT|STYLE/.test(sib.tagName)) continue;
+              faded.push([sib, sib.style.opacity, sib.style.transition]);
+              sib.style.transition = 'opacity .2s ease'; sib.style.opacity = '0';
+            }
+          }
+          const r = el.getBoundingClientRect();
+          z = { el, r, x0: x, y0: y, faded, prev: [el.style.transform, el.style.transformOrigin, el.style.transition] };
+          el.style.transition = 'none'; el.style.transformOrigin = '0 0'; el.style.willChange = 'transform';
+          return;
+        }
+        if (!z) return;
+        const { el, r, x0, y0 } = z;
+        if (phase === 'move') {
+          const tx = x - r.left - s * (x0 - r.left), ty = y - r.top - s * (y0 - r.top);
+          el.style.transform = 'translate(' + tx.toFixed(1) + 'px,' + ty.toFixed(1) + 'px) scale(' + s.toFixed(3) + ')';
+          return;
+        }
+        const done = z; z = null;
+        el.style.transition = 'transform .38s cubic-bezier(.2, .9, .3, 1.05)';
+        el.style.transform = done.prev[0] || '';
+        for (const [sib, op] of done.faded) sib.style.opacity = op;
+        setTimeout(() => {
+          if (z) return;
+          el.style.transition = done.prev[2]; el.style.transformOrigin = done.prev[1]; el.style.willChange = '';
+          for (const [sib, , tr] of done.faded) sib.style.transition = tr;
+        }, 420);
+      };
 
       // TikTok lays invisible "open in the app" links over the player's buttons (comments, like, share...). Taps on
       // any link are decided here: comments open TokChat's comments view; nothing ever opens the TikTok app.
@@ -264,7 +327,11 @@ struct PlayerWebView: UIViewRepresentable {
             swipe.delegate = context.coordinator
             wv.addGestureRecognizer(swipe)
         }
-        // Pinch to zoom into the video; it springs back when the fingers lift. (The page itself doesn't zoom.)
+        context.coordinator.onEdgeBack = onEdgeBack
+        let edge = UIScreenEdgePanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.edgePanned(_:)))
+        edge.edges = .left
+        wv.addGestureRecognizer(edge)
+        // Pinch to zoom into the video itself (the page around it fades); it springs back when the fingers lift.
         let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pinched(_:)))
         pinch.delegate = context.coordinator
         pinch.cancelsTouchesInView = false
@@ -289,7 +356,8 @@ struct PlayerWebView: UIViewRepresentable {
         <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
         <style>html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
         iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }</style></head>
-        <body><iframe src="\(src)" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen></iframe></body></html>
+        <body><iframe src="\(src)" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen></iframe>
+        <script>window.__tcZoom = function () { try { var f = document.querySelector('iframe').contentWindow; return f.__tcZoom.apply(f, arguments); } catch (e) {} };</script></body></html>
         """
     }
 
@@ -328,26 +396,25 @@ struct PlayerWebView: UIViewRepresentable {
 
         @objc func swiped() { onSwipeUp?() }
 
-        private var pinchStart = CGPoint.zero
-        /// Zooms the whole player view about the pinch, following the fingers; back to normal size on release.
+        var onEdgeBack: (@MainActor () -> Void)?
+        @objc func edgePanned(_ g: UIScreenEdgePanGestureRecognizer) {
+            guard g.state == .ended, let v = g.view else { return }
+            if g.translation(in: v).x > 70 || g.velocity(in: v).x > 400 { onEdgeBack?() }
+        }
+
+        /// Zooms the video (not the page around it) about the pinch, following the fingers; it springs back on
+        /// release. The page does the drawing (PlayerWebView.frameGuard's __tcZoom), in page coordinates.
         @objc func pinched(_ g: UIPinchGestureRecognizer) {
-            guard let v = g.view, let host = v.superview else { return }
+            guard let wv = g.view as? WKWebView else { return }
+            let p = g.location(in: wv)
+            let phase: String
             switch g.state {
-            case .began:
-                pinchStart = g.location(in: host)
-                v.layer.zPosition = 1
-            case .changed:
-                guard g.numberOfTouches >= 2 else { return }
-                let s = min(max(g.scale, 1), 5)
-                let p = g.location(in: host), c = CGPoint(x: v.center.x, y: v.center.y)
-                let t = CGPoint(x: p.x - c.x - s * (pinchStart.x - c.x), y: p.y - c.y - s * (pinchStart.y - c.y))
-                v.transform = CGAffineTransform(translationX: t.x, y: t.y).scaledBy(x: s, y: s)
-            default:
-                UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
-                               options: [.allowUserInteraction, .beginFromCurrentState]) {
-                    v.transform = .identity
-                } completion: { _ in v.layer.zPosition = 0 }
+            case .began: phase = "begin"
+            case .changed: guard g.numberOfTouches >= 2 else { return }; phase = "move"
+            default: phase = "end"
             }
+            let s = min(max(g.scale, 1), 5)
+            wv.evaluateJavaScript("window.__tcZoom && window.__tcZoom('\(phase)', \(s), \(p.x), \(p.y))")
         }
 
         // The player keeps its own taps and scrubbing; the swipe is recognized alongside them.

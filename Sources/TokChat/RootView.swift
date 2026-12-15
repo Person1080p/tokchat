@@ -11,9 +11,11 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var model = model
-        VStack(spacing: 0) {
+        ZStack(alignment: .bottom) {
             ZStack(alignment: .top) {
-                WebViewHost(webView: model.web.webView)
+                // Full height: the chat list scrolls under the floating tab bar (the page pads its end).
+                MainWebHost(controller: model.web)
+                    .ignoresSafeArea(.container, edges: .bottom)
                 if let snap = model.launchSnapshot {
                     LaunchSnapshotView(image: snap)
                         .onTapGesture { model.launchSnapshot = nil }
@@ -29,10 +31,35 @@ struct RootView: View {
                     LoadErrorView(message: err) { model.web.webView.reload() }
                 }
             }
-            if !keyboardUp {
-                BottomBar()
+            // Always in the tree, moved away when hidden: a glass view removed with a transition can stay on
+            // screen (seen on iOS 27), so the bar is slid off and faded instead.
+            let barHidden = keyboardUp || model.chatOpen
+            BottomBar()
+                .offset(y: barHidden ? 120 : 0)
+                .opacity(barHidden ? 0 : 1)
+                .allowsHitTesting(!barHidden)
+                .accessibilityHidden(barHidden)
+        }
+        .overlay(alignment: .topLeading) {
+            if model.chatOpen {
+                Button { model.web.showChatList() } label: {
+                    Image(systemName: "chevron.backward")
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassCircle()
+                .padding(.leading, 10)
+                .padding(.top, 18)
+                .accessibilityLabel("Chats")
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
             }
         }
+        .animation(.smooth(duration: 0.35), value: model.chatOpen)
+        .animation(.smooth(duration: 0.25), value: keyboardUp)
+        .onChange(of: model.chatOpen, initial: true) { updateInsets() }
+        .onChange(of: keyboardUp) { updateInsets() }
         .background(Color.black.ignoresSafeArea())
         .overlay(alignment: .top) {
             if let t = model.toastText {
@@ -40,12 +67,12 @@ struct RootView: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .glassCapsule()
                     .padding(.top, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .animation(.spring(duration: 0.3), value: model.toastText)
+        .animation(.bouncy(duration: 0.4), value: model.toastText)
         .sheet(item: $model.playing) { VideoPlayerSheet(video: $0.link, reply: $0.reply) }
         .sheet(item: $model.popup) { PopupSheet(popup: $0) }
         .sheet(isPresented: $model.showSettings) { SettingsView() }
@@ -95,10 +122,26 @@ struct RootView: View {
             withAnimation(.easeOut(duration: 0.25)) { model.launchSnapshot = nil }
         }
     }
+
+    /// The page's bottom insets: the list ends above the floating tab bar, a chat above the home indicator (or the
+    /// keyboard, which already shrinks the web view).
+    private func updateInsets() {
+        let home = BottomBar.homeInset
+        model.web.setInsets(list: BottomBar.bottomPadding + BottomBar.height + 10,
+                            chat: keyboardUp ? 0 : home)
+    }
 }
 
 struct BottomBar: View {
     @Environment(AppModel.self) private var model
+    static let height: CGFloat = 58
+    /// The home indicator's height on this device (0 on a home-button iPhone).
+    static var homeInset: CGFloat {
+        let w = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        return w?.safeAreaInsets.bottom ?? 0
+    }
+    /// From the bottom of the screen: floats just above the home indicator, like the system tab bar.
+    static var bottomPadding: CGFloat { homeInset > 0 ? max(homeInset - 12, 10) : 10 }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -112,9 +155,12 @@ struct BottomBar: View {
             item("Reload", "arrow.clockwise") { model.web.webView.reload() }
             item("Settings", "gearshape") { model.showSettings = true }
         }
-        .padding(.top, 6)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .padding(.horizontal, 6)
+        .frame(height: Self.height)
+        .glassCapsule(interactive: true)
+        .padding(.horizontal, 18)
+        .padding(.bottom, Self.bottomPadding)
+        .ignoresSafeArea(.container, edges: .bottom)
     }
 
     private func item(_ title: String, _ icon: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
@@ -123,13 +169,32 @@ struct BottomBar: View {
                 Image(systemName: icon).font(.system(size: 19, weight: .medium)).frame(height: 22)
                 Text(title).font(.system(size: 10, weight: .medium))
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(enabled ? Color.primary : Color.secondary.opacity(0.5))
         .disabled(!enabled)
         .accessibilityLabel(title)
+    }
+}
+
+extension View {
+    /// Liquid Glass (iOS 26 and later), or a material on older systems.
+    @ViewBuilder func glassCapsule(interactive: Bool = false) -> some View {
+        if #available(iOS 26.0, *) {
+            glassEffect(interactive ? .regular.interactive() : .regular, in: .capsule)
+        } else {
+            background(.ultraThinMaterial, in: Capsule())
+        }
+    }
+
+    @ViewBuilder func glassCircle() -> some View {
+        if #available(iOS 26.0, *) {
+            glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            background(.ultraThinMaterial, in: Circle())
+        }
     }
 }
 

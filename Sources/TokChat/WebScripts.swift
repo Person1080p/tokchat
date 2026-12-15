@@ -73,6 +73,29 @@ enum WebScripts {
       min-width: 0 !important; margin: 0 !important; transform: none !important; visibility: visible !important;
       opacity: 1 !important; overflow: hidden !important; background-color: var(--tc-bg, #000) !important;
     }
+    /* Chat list rows span the screen (TikTok sizes them for its 360px drawer), with a pressed highlight. */
+    html.tc-msg [data-e2e="dm-new-conversation-item"] {
+      width: auto !important; max-width: none !important; border-radius: 14px; transition: background-color .3s ease;
+    }
+    /* The hover-only ⋯ menu: its 32px slot kept the times off the right edge, and on a touch screen hover sticks
+       where the last touch ended, so it showed over a row's time. Hover's highlight (the row's ::before) is off too. */
+    html.tc-msg [data-e2e="dm-new-conversation-item"] > [class*="DivTrailing"] { display: none !important; }
+    html.tc-msg [data-e2e="dm-new-conversation-item"]:hover:not(:active)::before { opacity: 0 !important; }
+    html.tc-msg [data-e2e="dm-new-conversation-item"]:active { background-color: rgba(255, 255, 255, .09) !important; transition: none; }
+    /* The list scrolls under the floating tab bar; the open chat ends above the home indicator. */
+    html.tc-msg:not(.tc-chat-open) [data-tc-scroll] { padding-bottom: var(--tc-list-bottom, 0px) !important; }
+    html.tc-msg.tc-chat-open [data-tc="pane"] { bottom: var(--tc-chat-bottom, 0px) !important; height: auto !important; }
+    /* TikTok makes the chat as tall as the window, which pushed the message box out of the shorter pane. */
+    html.tc-msg.tc-chat-open [data-tc="pane"] [data-e2e="dm-new-chatbox"] { height: auto !important; max-height: 100% !important; align-self: stretch !important; }
+    html.tc-hide-nav body { padding-bottom: var(--tc-list-bottom, 0px) !important; }
+    /* Room for the app's back button in the chat header. */
+    html.tc-msg.tc-chat-open [data-tc-hdr] { padding-left: 52px !important; }
+    /* "Replying to" above the message box: slides in, and its × is a finger-sized target (TikTok's is 16px). */
+    [data-e2e="dm-new-ref-message"] { animation: tc-rise .28s cubic-bezier(.2, .9, .3, 1); }
+    [data-e2e="dm-new-ref-close-btn"] { position: relative !important; }
+    [data-e2e="dm-new-ref-close-btn"]::after { content: ""; position: absolute; inset: -14px -16px -14px -14px; }
+    @keyframes tc-rise { from { opacity: 0; transform: translateY(10px); } }
+
     /* Ancestors must not become the containing block of the fixed pane. */
     html.tc-msg [data-tc-anc] {
       transform: none !important; filter: none !important; backdrop-filter: none !important; perspective: none !important;
@@ -195,6 +218,9 @@ enum WebScripts {
           const pane = open ? paneOf(chat, list) : paneOf(list, chat);
           if (chat) marks.set(open ? upTo(list, chat) : upTo(chat, list), 'away');
           marks.set(pane, 'pane');
+          markScroller(list);
+          const hdr = open && chat.querySelector('[data-e2e="dm-new-chat-nickname"]');
+          if (hdr) { let h = hdr; while (h.parentElement && h.parentElement !== chat) h = h.parentElement; if (h.parentElement === chat && !h.hasAttribute('data-tc-hdr')) h.setAttribute('data-tc-hdr', ''); }
           for (let a = pane.parentElement; a && a !== document.documentElement; a = a.parentElement) anc.add(a);
           if (!root.style.getPropertyValue('--tc-bg')) {
             const bg = getComputedStyle(document.body).backgroundColor;
@@ -204,6 +230,43 @@ enum WebScripts {
         applyMarks(marks, anc);
         root.classList.toggle('tc-msg', !!(list && narrow()));
         root.classList.toggle('tc-chat-open', open);
+      }
+      // The chat list's scrolling box (padded at the bottom for the floating tab bar). Looked up once per list.
+      function markScroller(list) {
+        if (list.hasAttribute('data-tc-scroll') || list.querySelector('[data-tc-scroll]')) return;
+        const queue = [list];
+        for (let n = 0; queue.length && n < 80; n++) {
+          const el = queue.shift();
+          const oy = getComputedStyle(el).overflowY;
+          if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight) { el.setAttribute('data-tc-scroll', ''); return; }
+          queue.push(...el.children);
+        }
+      }
+      // New messages (sent or received) pop in at the bottom, like iMessage. Not the history loading in.
+      let msgList = null, msgObs = null, msgSince = 0;
+      function watchMessages() {
+        const ml = root.classList.contains('tc-chat-open') ? document.querySelector('[data-e2e="dm-new-message-list"]') : null;
+        if (ml === msgList) return;
+        if (msgObs) msgObs.disconnect();
+        msgList = ml; msgSince = Date.now(); msgObs = null;
+        if (!ml) return;
+        msgObs = new MutationObserver((muts) => {
+          if (Date.now() - msgSince < 1500) return;
+          const items = ml.querySelectorAll('[data-e2e="dm-new-chat-item"]'), last = items[items.length - 1];
+          if (!last || last.__tcIn) return;
+          for (const m of muts) for (const n of m.addedNodes) {
+            if (n.nodeType === 1 && (n === last || n.contains(last))) { last.__tcIn = true; popIn(last); return; }
+          }
+        });
+        msgObs.observe(ml, { childList: true, subtree: true });
+      }
+      function popIn(item) {
+        const row = item.querySelector('[class*="DivMessageHorizontalContainer"]');
+        const mine = !!row && getComputedStyle(row).flexDirection === 'row-reverse';
+        const el = item.firstElementChild || item;
+        el.style.transformOrigin = mine ? '100% 100%' : '0 100%';
+        el.animate([{ opacity: 0, transform: 'translateY(18px) scale(.92)' }, { opacity: 1, transform: 'none' }],
+          { duration: 380, easing: 'cubic-bezier(.2, .95, .25, 1.12)' });
       }
       let styleEl = null;
       function ensureStyle() {
@@ -221,7 +284,7 @@ enum WebScripts {
         root.classList.toggle('tc-narrow', narrow());
         const msg = onMessages();
         root.classList.toggle('tc-hide-nav', !msg);
-        if (msg) { restoreChat(); layoutMessages(); fillPeople(); sendConversations(); }
+        if (msg) { restoreChat(); layoutMessages(); watchMessages(); fillPeople(); sendConversations(); }
         else { applyMarks(new Map(), new Set()); root.classList.remove('tc-msg', 'tc-chat-open'); tapped = false; listForced = false; }
         sendState();
       }
@@ -233,11 +296,36 @@ enum WebScripts {
         if (!list || !list.contains(t)) return;
         const menu = t.closest('button, [role="button"], [aria-haspopup], [class*="More"], [class*="Menu"]');
         if (menu && list.contains(menu) && menu !== list) return;
-        listForced = false; tapped = true;
         const row = t.closest('[data-e2e="dm-new-conversation-item"]');
         if (row) openConvId = row.id;
-        schedule();
+        if (holding) return;
+        // The app pictures the list first (to slide the chat in over it), then says go; the list stays until then.
+        holding = true; listForced = true; tapped = false;
+        post({ type: 'opening' });
+        holdTimer = setTimeout(go, 700);
       }, true);
+      let holding = false, holdTimer = 0;
+      function go() {
+        if (!holding) return;
+        holding = false; clearTimeout(holdTimer);
+        listForced = false; tapped = true; openedAt = Date.now();
+        schedule();
+      }
+      // TikTok focuses the message box when a chat opens, which brings up the keyboard over the chat. Like Messages,
+      // the keyboard waits for a tap on the box (or a reply, which focuses it through focusEditor).
+      let openedAt = 0, ownFocus = 0, boxTouched = 0;
+      document.addEventListener('touchstart', (e) => {
+        if (e.target.closest && e.target.closest('[data-e2e="message-input-area"], [data-e2e="dm-new-chat-bottom"]')) boxTouched = Date.now();
+      }, true);
+      document.addEventListener('focusin', (e) => {
+        const now = Date.now();
+        if (now - openedAt > 2500 || now - ownFocus < 400 || now - boxTouched < 1500) return;
+        if (e.target.closest && e.target.closest('[data-e2e="dm-new-input-editor"], [contenteditable="true"]')) e.target.blur();
+      }, true);
+      function focusEditor(ed) {
+        ownFocus = Date.now();
+        ed.focus();
+      }
 
       // Reply from the video player: the message whose video was opened, in the open chat.
       // (Noted on pointerdown too: a video link's click is stopped by the link catcher, which also notes it.)
@@ -280,7 +368,7 @@ enum WebScripts {
         }
         const ed = findEditor(chat);
         if (!ed) return 'no-editor';
-        ed.focus();
+        focusEditor(ed);
         if (ed.isContentEditable) {
           const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false);
           const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
@@ -475,7 +563,7 @@ enum WebScripts {
         // Still inside the touch's user gesture, so iOS brings up the keyboard.
         const ed = findEditor(findChat());
         if (ed) {
-          ed.focus();
+          focusEditor(ed);
           if (ed.isContentEditable) {
             const r = document.createRange(); r.selectNodeContents(ed); r.collapse(false);
             const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
@@ -484,7 +572,8 @@ enum WebScripts {
       };
       window.addEventListener('touchstart', (e) => {
         swipeEnd(false);
-        const it = e.touches.length === 1 ? swipeItem(e.target) : null;
+        // A touch at the left edge is the app's swipe back, not a reply.
+        const it = e.touches.length === 1 && e.touches[0].clientX > 28 ? swipeItem(e.target) : null;
         if (!it || e.target.closest('input, textarea, [contenteditable="true"], video')) return;
         const t = e.touches[0];
         sw = { item: it, x: t.clientX, y: t.clientY, on: false, dx: 0,
@@ -635,7 +724,7 @@ enum WebScripts {
       window.__tokchat = {
         showList() { listForced = true; tapped = false; layout(); },
         relayout() { listForced = false; tapped = false; layout(); },
-        replyInfo, reply, openConversation, stats,
+        replyInfo, reply, openConversation, stats, go,
         resendConversations() { lastConvs = ''; sendConversations(); },
         diag,
       };

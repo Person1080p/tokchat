@@ -23,6 +23,10 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
     private var allowOnce: URL?
     private var lastFeedRedirect = Date.distantPast
     private var lastMessagesLoad = Date.distantPast
+    /// The on-screen container that animates between the chat list and a chat.
+    weak var container: MainWebContainer?
+    /// Bottom insets for the page (CSS px): under the floating tab bar (list), above the home indicator (chat).
+    private var insets = (list: CGFloat(0), chat: CGFloat(0))
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -144,8 +148,34 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         }
     }
 
+    /// Back to the chat list, sliding the chat away.
     func showChatList() {
+        if model?.chatOpen == true, let container {
+            container.closeChat { [weak self] in self?.showChatListNow() }
+        } else {
+            showChatListNow()
+        }
+    }
+
+    func showChatListNow() {
         webView.evaluateJavaScript("window.__tokchat && window.__tokchat.showList()")
+    }
+
+    /// A swipe back that didn't go far enough: the chat it started from shows again.
+    func reopenChat() {
+        webView.evaluateJavaScript("window.__tokchat && window.__tokchat.relayout()")
+    }
+
+    func setInsets(list: CGFloat, chat: CGFloat) {
+        guard insets.list != list || insets.chat != chat else { return }
+        insets = (list, chat)
+        applyInsets()
+    }
+
+    private func applyInsets() {
+        let js = "document.documentElement.style.setProperty('--tc-list-bottom', '\(Int(insets.list))px');" +
+            "document.documentElement.style.setProperty('--tc-chat-bottom', '\(Int(insets.chat))px');"
+        webView.evaluateJavaScript(js)
     }
 
     func back() {
@@ -287,6 +317,7 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         model?.loadError = nil
+        applyInsets()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -371,9 +402,18 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
             }
             ChatWatcher.shared.update(items)
             if model?.listReady == true { scheduleSnapshot() }
+        case "opening":
+            // A chat row was tapped: the container pictures the list before the page switches to the chat.
+            let go = { [weak self] in _ = self?.webView.evaluateJavaScript("window.__tokchat && window.__tokchat.go()") }
+            if let container { container.chatWillOpen(go: go) } else { go() }
         case "state":
             model?.onMessages = body["messages"] as? Bool ?? false
-            model?.chatOpen = body["chatOpen"] as? Bool ?? false
+            let open = body["chatOpen"] as? Bool ?? false
+            model?.chatOpen = open
+            // In a chat, a swipe from the left edge goes back to the list (the container's); elsewhere it's web history.
+            webView.allowsBackForwardNavigationGestures = !open
+            container?.pageState(chatOpen: open)
+            applyInsets()
             model?.listReady = body["listReady"] as? Bool ?? false
             if model?.listReady == true { scheduleSnapshot() }
         case "haptic":
