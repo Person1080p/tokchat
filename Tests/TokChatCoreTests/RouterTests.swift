@@ -47,7 +47,7 @@ private func u(_ s: String) -> URL { URL(string: s)! }
         let v = VideoLink(id: "123")
         #expect(v.playerURL.absoluteString.hasPrefix("https://www.tiktok.com/player/v1/123?"))
         #expect(v.playerURL.query?.contains("rel=0") == true)
-        #expect(VideoLink(id: "9", kind: .photo).preferredURL == u("https://www.tiktok.com/embed/v2/9"))
+        #expect(VideoLink(id: "9", kind: .photo).preferredURL.path == "/player/v1/9")
     }
 
     @Test func shareURLDropsTracking() {

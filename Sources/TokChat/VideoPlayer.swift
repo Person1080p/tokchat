@@ -21,7 +21,7 @@ struct VideoPlayerSheet: View {
     init(video: VideoLink, reply: ReplyContext? = nil) {
         self.video = video
         self.reply = reply
-        _useEmbed = State(initialValue: video.kind == .photo)
+        _useEmbed = State(initialValue: false)  // the player shows photo posts too
     }
 
     private var replyName: String {

@@ -45,11 +45,12 @@ public struct VideoLink: Equatable, Hashable, Sendable {
         return c.url!
     }
 
-    /// The older embed page. Shows photo posts (carousel) and is the fallback when the player can't load a post.
+    /// The older embed page: the fallback when the player can't load a post. (It now answers photo posts with a
+    /// "Watch this video on TikTok" app promo; the player shows them.)
     public var embedURL: URL { URL(string: "https://www.tiktok.com/embed/v2/\(id)")! }
 
-    /// What to load first for this post.
-    public var preferredURL: URL { kind == .photo ? embedURL : playerURL }
+    /// What to load first for this post: the player, for videos and photo posts alike.
+    public var preferredURL: URL { playerURL }
 
     /// A link to share. TikTok redirects /@/video/<id> to the post, whoever made it.
     public var shareURL: URL {

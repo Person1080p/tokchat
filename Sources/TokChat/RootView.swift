@@ -14,10 +14,12 @@ struct RootView: View {
         ZStack(alignment: .bottom) {
             ZStack(alignment: .top) {
                 // Full height: the chat list scrolls under the floating tab bar (the page pads its end).
-                MainWebHost(controller: model.web)
+                MainWebHost(controller: model.web, cover: model.launchSnapshot)
                     .ignoresSafeArea(.container, edges: .bottom)
-                if let snap = model.launchSnapshot {
-                    LaunchSnapshotView(image: snap)
+                if model.launchSnapshot != nil {
+                    // The picture itself is drawn by MainWebHost, in the web view's frame (a SwiftUI image here sat
+                    // ~17 pt off the live list); this is its "Updating" label.
+                    UpdatingLabel()
                         .onTapGesture { model.launchSnapshot = nil }
                         .transition(.opacity)
                 }
@@ -229,22 +231,14 @@ struct LoadingBar: View {
     }
 }
 
-struct LaunchSnapshotView: View {
-    let image: UIImage
+/// Over the saved chat list while the live one loads.
+struct UpdatingLabel: View {
     var body: some View {
-        Image(uiImage: image)
-            .resizable()
-            .scaledToFill()
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .clipped()
-            .overlay(alignment: .top) {
-                Label("Updating", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .glassCapsule()
-                    .padding(.top, 10)
-            }
-            .contentShape(Rectangle())
+        Label("Updating", systemImage: "arrow.triangle.2.circlepath")
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .glassCapsule()
+            .padding(.top, 10)
             .accessibilityLabel("Chats, updating")
     }
 }
