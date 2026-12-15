@@ -192,6 +192,11 @@ struct PlayerWebView: UIViewRepresentable {
     (() => {
       if (!/^\/(player|embed)\//.test(location.pathname)) return;
       const id = (location.pathname.match(/(\d{8,})/) || [])[1];
+      // A press and hold on the player selects nothing (it showed Copy / Translate over the video).
+      const noSelect = document.createElement('style');
+      noSelect.textContent = '* { -webkit-user-select: none !important; user-select: none !important; -webkit-touch-callout: none !important; }';
+      (document.head || document.documentElement).appendChild(noSelect);
+      document.addEventListener('contextmenu', (e) => e.preventDefault(), true);
       let reported = false;
       const otherVideo = (a) => {
         const h = decodeURIComponent(decodeURIComponent(a.href || ''));

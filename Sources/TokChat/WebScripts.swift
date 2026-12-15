@@ -276,7 +276,70 @@ enum WebScripts {
         root.classList.toggle('tc-msg', !!(list && narrow()));
         root.classList.toggle('tc-chat-open', open);
         if (!open && menu) closeMenu();
+        readState();
       }
+      // Read receipts only for messages on screen. TokChat hides TikTok's chat behind the list rather than closing it,
+      // and TikTok's message list counts a hidden chat as scrolled to the bottom, so it marked new messages read while
+      // the list was showing. Its conversation API (found through React) is wrapped: reads wait until the chat shows,
+      // and the conversation isn't TikTok's active one while it's hidden (so new messages count as unread).
+      let readApi = null, readShown = false;
+      // (Single-pane only: with the desktop layout the chat shows beside the list whenever it's there.)
+      const chatShown = () => !document.hidden && (!root.classList.contains('tc-msg') || root.classList.contains('tc-chat-open'));
+      // The message list component sits just inside the dm-new-message-list element (its rows aren't rendered while
+      // the chat is hidden, so the search goes down from there).
+      function convApi() {
+        const el = document.querySelector('[data-e2e="dm-new-message-list"]');
+        if (!el) return null;
+        const key = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+        let f = null;
+        const queue = key ? [[el[key], 0]] : [];
+        while (queue.length && !f) {
+          const [x, d] = queue.shift();
+          if (x.memoizedProps && typeof x.memoizedProps === 'object' && 'autoScrollToBottom' in x.memoizedProps) { f = x; break; }
+          if (d < 5) for (let c = x.child; c; c = c.sibling) queue.push([c, d + 1]);
+        }
+        for (let h = f && f.memoizedState, n = 0; h && n < 400; h = h.next, n++) {
+          const v = h.memoizedState;
+          if (v && typeof v === 'object' && v.current && typeof v.current === 'object' && v.current.conversationApi) return v.current.conversationApi;
+        }
+        return null;
+      }
+      let readRetry = 0;
+      function readState() {
+        let api = null;
+        try { api = convApi(); } catch (e) {}
+        if (!api || typeof api.markRead !== 'function') {
+          // The chat went away (TikTok unmounts it soon after it's hidden): it's no longer the active conversation.
+          if (readApi && readShown && readApi.clearAsActive) { try { readApi.clearAsActive(); } catch (e) {} }
+          readApi = null; readShown = false;
+          return;
+        }
+        if (!api.__tcMarkRead) {
+          const orig = api.markRead;
+          api.__tcMarkRead = orig;
+          api.markRead = (id) => (chatShown() ? orig(id) : Promise.resolve());
+        }
+        const shown = chatShown();
+        if (api !== readApi && readApi && readShown && readApi.clearAsActive) { try { readApi.clearAsActive(); } catch (e) {} }
+        if (api === readApi && shown === readShown && (!shown || api.__tcSeen)) return;
+        readApi = api; readShown = shown;
+        try {
+          if (!shown) {
+            api.__tcSeen = false;
+            if (api.clearAsActive) api.clearAsActive();
+            return;
+          }
+          // On screen: the newest message is read (a read the page tried while the chat was hidden was held back).
+          // TikTok skips it when that message is already marked read, so repeating it sends nothing.
+          const rows = document.querySelectorAll('[data-e2e="dm-new-message-list"] [data-index]');
+          const last = rows.length ? rows[rows.length - 1].getAttribute('data-index') : null;
+          if (!last) { clearTimeout(readRetry); readRetry = setTimeout(readState, 500); return; }
+          api.__tcSeen = true;
+          if (api.setAsActive) api.setAsActive();
+          api.__tcMarkRead(last);
+        } catch (e) {}
+      }
+      document.addEventListener('visibilitychange', () => readState());
       // The chat list's scrolling box (padded at the bottom for the floating tab bar). Looked up once per list.
       function markScroller(list) {
         if (list.hasAttribute('data-tc-scroll') || list.querySelector('[data-tc-scroll]')) return;
