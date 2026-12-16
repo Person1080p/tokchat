@@ -94,6 +94,15 @@ enum WebScripts {
       -webkit-user-select: none !important; user-select: none !important; -webkit-touch-callout: none !important;
     }
     html.tc-chat-open [data-e2e="dm-new-chat-item"] [class*="DivActions"] { visibility: hidden !important; }
+    /* Keep chat scroll position stable when older messages load: TikTok wraps shared videos in a container that mounts
+       at height:0px and expands to 320px one frame later (after its scrollTop adjustment), and sets overflow-anchor:none.
+       Let those wrappers size immediately to their content, and turn native scroll anchoring on (skipping the top spacer
+       so a real message stays anchored). */
+    [data-e2e="dm-new-message-list"] [class*="DivCommonContainer"] > div[style*="overflow: hidden"] {
+      height: auto !important; transition: none !important;
+    }
+    [data-e2e="dm-new-message-list"] > div { overflow-anchor: auto !important; }
+    [data-e2e="dm-new-message-list"] > div > :first-child { overflow-anchor: none !important; }
     /* TikTok's own popovers while the message menu works through them (a reaction, delete or report). */
     html.tc-ghost [class*="TUXPopover-popover"] { opacity: 0 !important; }
     /* TikTok's daily limit dialog while TokChat enters its passcode. */
@@ -377,6 +386,159 @@ enum WebScripts {
         el.animate([{ opacity: 0, transform: 'translateY(18px) scale(.92)' }, { opacity: 1, transform: 'none' }],
           { duration: 380, easing: 'cubic-bezier(.2, .95, .25, 1.12)' });
       }
+      // Stabilize upward chat scrolling when older history loads:
+      // 1. Registered at document-start, this capture listener defers TikTok's scroll handler until touch/momentum
+      //    ends (scrollend), so TikTok never fires loadMore() mid-flick (including via its 100ms trailing throttle)
+      //    while UIKit's scroll view would overwrite scrollTop.
+      // 2. When messages prepend, keep the visible anchor message pinned to its exact viewport offset (avoiding both
+      //    double-shifting with overflow-anchor:auto and missing shifts at scrollTop=0 where CSS anchoring is inactive).
+      // 3. If a remote fetch still resolves mid-touch and UIKit clobbers scrollTop back, restore the delta on scrollend.
+      let activeScroll = null;
+      window.addEventListener('scroll', (e) => {
+        if (activeScroll && e.target === activeScroll.sc) activeScroll.onScroll(e);
+      }, true);
+      function findChatScroller(ml) {
+        if (!ml) return null;
+        const first = ml.firstElementChild;
+        if (first) {
+          const oy = getComputedStyle(first).overflowY;
+          if (oy === 'auto' || oy === 'scroll') return first;
+        }
+        const q = [...ml.children];
+        for (let n = 0; q.length && n < 20; n++) {
+          const el = q.shift();
+          const oy = getComputedStyle(el).overflowY;
+          if (oy === 'auto' || oy === 'scroll') return el;
+          q.push(...el.children);
+        }
+        return first;
+      }
+      function watchChatScroll() {
+        const ml = (!narrow() || root.classList.contains('tc-chat-open'))
+          ? document.querySelector('[data-e2e="dm-new-message-list"]') : null;
+        const sc = findChatScroller(ml);
+        if (activeScroll && activeScroll.sc === sc) return;
+        if (activeScroll) { activeScroll.detach(); activeScroll = null; }
+        if (!sc) return;
+        const desc = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+        if (!desc || !desc.get || !desc.set) return;
+        const getTop = () => desc.get.call(sc);
+        const setTop = (v) => desc.set.call(sc, v);
+        const firstIdx = () => {
+          const el = sc.querySelector('[data-index]');
+          return el ? el.getAttribute('data-index') : null;
+        };
+        const getAnchor = () => {
+          const sr = sc.getBoundingClientRect();
+          for (const el of sc.querySelectorAll('[data-index]')) {
+            const r = el.getBoundingClientRect();
+            if (r.bottom > sr.top + 4) return { el, top: r.top - sr.top };
+          }
+          return { el: null, top: 0 };
+        };
+        const hasScrollEnd = 'onscrollend' in sc;
+        let touching = false, allowSynthetic = false, wantLoad = false, fallbackTimer = 0, bounceTimer = 0;
+        let lastFirst = firstIdx(), lastSh = sc.scrollHeight, savedAnchor = getAnchor(), prependGuard = null;
+        const updateAnchor = () => {
+          const cf = firstIdx();
+          if (!cf || cf === lastFirst) { savedAnchor = getAnchor(); lastSh = sc.scrollHeight; }
+        };
+        const fixPrepend = (cf) => {
+          const prev = getTop();
+          const delta = sc.scrollHeight - lastSh;
+          lastFirst = cf;
+          lastSh = sc.scrollHeight;
+          let target = prev;
+          if (savedAnchor.el && savedAnchor.el.isConnected) {
+            const sr = sc.getBoundingClientRect();
+            const drift = (savedAnchor.el.getBoundingClientRect().top - sr.top) - savedAnchor.top;
+            if (Math.abs(drift) >= 1) { target = prev + drift; setTop(target); }
+          }
+          if (delta > 250) prependGuard = { delta, at: Date.now(), expectedTop: target, pending: 0 };
+        };
+        const flushLoad = () => {
+          clearTimeout(fallbackTimer); clearTimeout(bounceTimer);
+          if (touching) return;
+          const top = getTop();
+          if (top < 0) { bounceTimer = setTimeout(flushLoad, 80); return; }
+          if (prependGuard && prependGuard.pending) {
+            const add = prependGuard.pending;
+            prependGuard = null;
+            setTop(Math.min(sc.scrollHeight - sc.clientHeight, top + add));
+            updateAnchor();
+            wantLoad = false;
+            return;
+          }
+          if (!wantLoad) return;
+          wantLoad = false;
+          updateAnchor();
+          allowSynthetic = true;
+          sc.dispatchEvent(new Event('scroll'));
+          allowSynthetic = false;
+        };
+        const onScroll = (e) => {
+          if (allowSynthetic) return;
+          const top = getTop();
+          if (prependGuard && !prependGuard.pending && Date.now() - prependGuard.at < 600) {
+            const drop = prependGuard.expectedTop - top;
+            if (prependGuard.delta > 250 && drop > prependGuard.delta * 0.55) {
+              prependGuard.pending = prependGuard.delta;
+              e.stopImmediatePropagation();
+              clearTimeout(fallbackTimer);
+              if (!hasScrollEnd && !touching) fallbackTimer = setTimeout(flushLoad, 450);
+              return;
+            }
+          }
+          updateAnchor();
+          e.stopImmediatePropagation();
+          wantLoad = true;
+          clearTimeout(fallbackTimer);
+          if (!hasScrollEnd && !touching) fallbackTimer = setTimeout(flushLoad, 450);
+        };
+        const onScrollEnd = () => flushLoad();
+        const onTouchStart = () => { touching = true; clearTimeout(fallbackTimer); clearTimeout(bounceTimer); };
+        const onTouchEnd = () => {
+          touching = false;
+          if (!hasScrollEnd && (wantLoad || (prependGuard && prependGuard.pending))) {
+            clearTimeout(fallbackTimer);
+            fallbackTimer = setTimeout(flushLoad, 450);
+          }
+        };
+        sc.addEventListener('scrollend', onScrollEnd, { passive: true });
+        sc.addEventListener('touchstart', onTouchStart, { passive: true });
+        sc.addEventListener('touchend', onTouchEnd, { passive: true });
+        sc.addEventListener('touchcancel', onTouchEnd, { passive: true });
+        Object.defineProperty(sc, 'scrollTop', {
+          configurable: true,
+          get() { return getTop() + (prependGuard && prependGuard.pending ? prependGuard.pending : 0); },
+          set(v) {
+            const cf = firstIdx();
+            if (lastFirst && cf && cf !== lastFirst) { fixPrepend(cf); return; }
+            lastFirst = cf;
+            lastSh = sc.scrollHeight;
+            setTop(v);
+          },
+        });
+        const mo = new MutationObserver(() => {
+          const cf = firstIdx();
+          if (lastFirst && cf && cf !== lastFirst) fixPrepend(cf);
+          else if (cf) lastFirst = cf;
+          updateAnchor();
+        });
+        mo.observe(sc, { childList: true, subtree: true });
+        activeScroll = {
+          sc, onScroll,
+          detach() {
+            clearTimeout(fallbackTimer); clearTimeout(bounceTimer);
+            mo.disconnect();
+            sc.removeEventListener('scrollend', onScrollEnd);
+            sc.removeEventListener('touchstart', onTouchStart);
+            sc.removeEventListener('touchend', onTouchEnd);
+            sc.removeEventListener('touchcancel', onTouchEnd);
+            try { delete sc.scrollTop; } catch (e) {}
+          },
+        };
+      }
       let styleEl = null;
       function ensureStyle() {
         if (styleEl && styleEl.isConnected) return;
@@ -434,8 +596,8 @@ enum WebScripts {
         root.classList.toggle('tc-narrow', narrow());
         const msg = onMessages();
         root.classList.toggle('tc-hide-nav', !msg);
-        if (msg) { restoreChat(); layoutMessages(); watchMessages(); fillPeople(); sendConversations(); }
-        else { applyMarks(new Map(), new Set()); root.classList.remove('tc-msg', 'tc-chat-open'); tapped = false; listForced = false; }
+        if (msg) { restoreChat(); layoutMessages(); watchMessages(); watchChatScroll(); fillPeople(); sendConversations(); }
+        else { applyMarks(new Map(), new Set()); root.classList.remove('tc-msg', 'tc-chat-open'); tapped = false; listForced = false; watchChatScroll(); }
         sendState();
       }
       // Opening a chat from the list (not a row's ⋯ menu).
