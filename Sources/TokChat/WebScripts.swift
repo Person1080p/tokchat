@@ -106,7 +106,7 @@ enum WebScripts {
     /* TikTok's own popovers while the message menu works through them (a reaction, delete or report). */
     html.tc-ghost [class*="TUXPopover-popover"] { opacity: 0 !important; }
     /* TikTok's daily limit dialog while TokChat enters its passcode. */
-    .tc-limit { opacity: 0 !important; }
+    .tc-limit { opacity: 0 !important; pointer-events: none !important; }
 
     /* The message menu (press and hold a message). */
     #tcm { position: fixed; inset: 0; z-index: 2147483646; -webkit-user-select: none; user-select: none;
@@ -247,7 +247,9 @@ enum WebScripts {
         return a;
       }
       const hasComposer = (chat) => !!(chat && chat.querySelector('[contenteditable="true"], textarea'));
-      let listForced = false, tapped = false;
+      const hasActiveChat = (chat) => !!(chat && (hasComposer(chat) ||
+        chat.querySelector('[data-e2e="dm-new-message-list"], [data-e2e="dm-new-chat-nickname"]')));
+      let listForced = false, tappedUntil = 0, tapTimer = 0;
       // Recomputed on every layout pass (TikTok re-renders freely); attributes only change when they differ.
       function applyMarks(marks, anc) {
         document.querySelectorAll('[data-tc]').forEach((el) => { if (!marks.has(el)) el.removeAttribute('data-tc'); });
@@ -270,7 +272,9 @@ enum WebScripts {
           }
         }
         if (list && narrow()) {
-          open = !!chat && (tapped || (!listForced && hasComposer(chat)));
+          const active = hasActiveChat(chat);
+          if (active && tappedUntil) { tappedUntil = 0; clearTimeout(tapTimer); }
+          open = !!chat && !listForced && (active || Date.now() < tappedUntil);
           const pane = open ? paneOf(chat, list) : paneOf(list, chat);
           if (chat) marks.set(open ? upTo(list, chat) : upTo(chat, list), 'away');
           marks.set(pane, 'pane');
@@ -348,7 +352,7 @@ enum WebScripts {
           api.__tcMarkRead(last);
         } catch (e) {}
       }
-      document.addEventListener('visibilitychange', () => readState());
+      document.addEventListener('visibilitychange', () => { readState(); if (!document.hidden) schedule(); });
       // The chat list's scrolling box (padded at the bottom for the floating tab bar). Looked up once per list.
       function markScroller(list) {
         if (list.hasAttribute('data-tc-scroll') || list.querySelector('[data-tc-scroll]')) return;
@@ -578,7 +582,11 @@ enum WebScripts {
               btn = [...scope.querySelectorAll('button, [role="button"]')].find((b) =>
                 /return|continue|unlock|confirm|^ok$/i.test((b.textContent || '').trim()) && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
             }
-            if (btn) { btn.click(); inp.blur(); post({ type: 'limitPassed' }); return; }
+            if (btn) {
+              btn.click(); inp.blur(); post({ type: 'limitPassed' });
+              setTimeout(() => { dialog.classList.remove('tc-limit'); schedule(); }, 600);
+              return;
+            }
             if (++tries < 12) setTimeout(press, 150);
             else dialog.classList.remove('tc-limit');
           };
@@ -597,10 +605,10 @@ enum WebScripts {
         const msg = onMessages();
         root.classList.toggle('tc-hide-nav', !msg);
         if (msg) { restoreChat(); layoutMessages(); watchMessages(); watchChatScroll(); fillPeople(); sendConversations(); }
-        else { applyMarks(new Map(), new Set()); root.classList.remove('tc-msg', 'tc-chat-open'); tapped = false; listForced = false; watchChatScroll(); }
+        else { applyMarks(new Map(), new Set()); root.classList.remove('tc-msg', 'tc-chat-open'); tappedUntil = 0; clearTimeout(tapTimer); listForced = false; watchChatScroll(); }
         sendState();
       }
-      // Opening a chat from the list (not a row's ⋯ menu).
+      // Opening a chat from the list (not a row's ⋯ menu or empty space around rows).
       window.addEventListener('click', (e) => {
         const t = e.target;
         if (!t || !t.closest || !root.classList.contains('tc-msg') || root.classList.contains('tc-chat-open')) return;
@@ -609,10 +617,12 @@ enum WebScripts {
         const menu = t.closest('button, [role="button"], [aria-haspopup], [class*="More"], [class*="Menu"]');
         if (menu && list.contains(menu) && menu !== list) return;
         const row = t.closest('[data-e2e="dm-new-conversation-item"]');
-        if (row) openConvId = row.id;
+        if (!row) return;
+        openConvId = row.id; openConvKey = row.getAttribute('data-conv-id') || '';
+        restoreConvId = ''; restoreConvKey = '';
         if (holding) return;
         // The app pictures the list first (to slide the chat in over it), then says go; the list stays until then.
-        holding = true; listForced = true; tapped = false;
+        holding = true; listForced = true; tappedUntil = 0; clearTimeout(tapTimer);
         post({ type: 'opening' });
         holdTimer = setTimeout(go, 700);
       }, true);
@@ -620,7 +630,10 @@ enum WebScripts {
       function go() {
         if (!holding) return;
         holding = false; clearTimeout(holdTimer);
-        listForced = false; tapped = true; openedAt = Date.now();
+        listForced = false; openedAt = Date.now();
+        tappedUntil = Date.now() + 3000;
+        clearTimeout(tapTimer);
+        tapTimer = setTimeout(schedule, 3050);
         schedule();
       }
       // TikTok focuses the message box when a chat opens, which brings up the keyboard over the chat. Like Messages,
@@ -666,9 +679,9 @@ enum WebScripts {
       async function reply(text, quote) {
         let chat = findChat();
         // The chat can be closed by the time the reply is sent (the page was stepped back from the video): reopen it.
-        if ((!chat || !findEditor(chat)) && (restoreConvId || openConvId)) {
-          openConversation(restoreConvId || openConvId);
-          restoreConvId = '';
+        if ((!chat || !findEditor(chat)) && (restoreConvId || openConvId || restoreConvKey || openConvKey)) {
+          openConversation(restoreConvId || openConvId, restoreConvKey || openConvKey);
+          restoreConvId = ''; restoreConvKey = '';
           for (let i = 0; i < 40 && !((chat = findChat()) && findEditor(chat)); i++) await sleep(150);
         }
         if (!chat) return 'no-chat';
@@ -697,10 +710,15 @@ enum WebScripts {
         for (let i = 0; i < 10; i++) { await sleep(150); if (!editorText(ed)) return 'sent'; }
         return 'typed';
       }
-      function openConversation(id) {
-        const row = id && document.getElementById(id);
+      function openConversation(id, convKey) {
+        let row = id && document.getElementById(id);
+        if (!row && convKey) {
+          row = [...document.querySelectorAll('[data-e2e="dm-new-conversation-item"]')]
+            .find((r) => r.getAttribute('data-conv-id') === convKey) || null;
+        }
         if (!row) return false;
-        openConvId = id;
+        openConvId = row.id || id || '';
+        openConvKey = row.getAttribute('data-conv-id') || convKey || '';
         row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
         return true;
       }
@@ -743,13 +761,19 @@ enum WebScripts {
             .catch(() => {}).finally(() => loadingAvatar.delete(id));
         }
       }
-      let openConvId = '', restoreConvId = '', restoreUntil = 0;
+      let openConvId = '', openConvKey = '', restoreConvId = '', restoreConvKey = '', restoreUntil = 0, restoreTryAt = 0;
       // Back from a video: reopen the chat it was opened from, once the rebuilt list has that row.
       function restoreChat() {
-        if (!restoreConvId) return;
-        if (Date.now() > restoreUntil) { restoreConvId = ''; return; }
-        if (!onMessages() || findChat()) return;
-        if (openConversation(restoreConvId)) restoreConvId = '';
+        if (!restoreConvId && !restoreConvKey) return;
+        const now = Date.now();
+        if (now > restoreUntil) { restoreConvId = ''; restoreConvKey = ''; return; }
+        if (!onMessages()) return;
+        if (hasActiveChat(findChat())) { restoreConvId = ''; restoreConvKey = ''; return; }
+        if (now - restoreTryAt < 400) return;
+        if (openConversation(restoreConvId, restoreConvKey)) {
+          restoreTryAt = now;
+          restoreConvId = ''; restoreConvKey = '';
+        }
       }
       const textOf = (el) => (el ? (el.textContent || '').trim() : '');
       function fillPeople() {
@@ -1182,8 +1206,9 @@ enum WebScripts {
           // TikTok opens a shared video by navigating to its page. The app plays it in the player and steps the page
           // back, which rebuilds the messages page with no chat open: remember which chat to reopen.
           try {
-            if (url != null && kind(String(url)) === 'video' && root.classList.contains('tc-chat-open') && openConvId) {
-              restoreConvId = openConvId; restoreUntil = Date.now() + 20000;
+            if (url != null && kind(String(url)) === 'video' && root.classList.contains('tc-chat-open') && (openConvId || openConvKey)) {
+              restoreConvId = openConvId; restoreConvKey = openConvKey; restoreUntil = Date.now() + 180000;
+              tappedUntil = 0; clearTimeout(tapTimer);
             }
           } catch (e) {}
           const r = orig.apply(this, arguments); schedule(); return r;
@@ -1204,7 +1229,7 @@ enum WebScripts {
           Math.round(stats.ms) + ' ms total, longest ' + stats.max.toFixed(1) + ' ms; page age ' + Math.round(performance.now() / 1000) + 's');
         out.push('remembered people ' + Object.keys(people).length + ' (' + Object.values(people).filter((p) => p.avatar).length + ' with pictures)');
         out.push('anchors list ' + (L ? (L.getAttribute('data-e2e') || 'chat-list-item parent') : 'none') + ' chat ' + (C ? 'yes' : 'none') +
-          ' composer ' + hasComposer(C) + ' tapped ' + tapped + ' listForced ' + listForced +
+          ' active ' + hasActiveChat(C) + ' composer ' + hasComposer(C) + ' tapped ' + (Date.now() < tappedUntil) + ' listForced ' + listForced +
           ' marks ' + [...document.querySelectorAll('[data-tc]')].map((e) => e.getAttribute('data-tc')).join(','));
         const e2e = {};
         document.querySelectorAll('[data-e2e]').forEach((el) => { const k = el.getAttribute('data-e2e'); e2e[k] = (e2e[k] || 0) + 1; });
@@ -1261,8 +1286,9 @@ enum WebScripts {
       ensureStyle();
       root.classList.toggle('tc-feed', isFeedNow());
       window.__tokchat = {
-        showList() { listForced = true; tapped = false; layout(); },
-        relayout() { listForced = false; tapped = false; layout(); },
+        showList() { listForced = true; tappedUntil = 0; clearTimeout(tapTimer); restoreConvId = ''; restoreConvKey = ''; layout(); },
+        relayout() { listForced = false; tappedUntil = hasActiveChat(findChat()) ? 0 : Date.now() + 1500; layout(); },
+        sync() { schedule(); },
         replyInfo, reply, openConversation, stats, go, closeMenu: () => closeMenu(),
         // The chat list is in its resting place (top of the list, nothing open over it): good to picture for launch.
         snapshotOK() {

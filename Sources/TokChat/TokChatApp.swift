@@ -20,7 +20,10 @@ struct TokChatApp: App {
                 .preferredColorScheme(.dark)
                 .tint(Color(red: 0.996, green: 0.173, blue: 0.333))
                 .onOpenURL { model.handleIncoming($0) }
-                .onChange(of: scenePhase) { _, phase in ChatWatcher.shared.scenePhaseChanged(phase) }
+                .onChange(of: scenePhase) { _, phase in
+                    ChatWatcher.shared.scenePhaseChanged(phase)
+                    if phase == .active { model.web.syncLayout() }
+                }
         }
     }
 }

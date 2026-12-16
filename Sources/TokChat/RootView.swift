@@ -62,7 +62,7 @@ struct RootView: View {
             }
         }
         .animation(.bouncy(duration: 0.4), value: model.toastText)
-        .sheet(item: $model.playing) { VideoPlayerSheet(video: $0.link, reply: $0.reply) }
+        .sheet(item: $model.playing, onDismiss: { model.web.syncLayout() }) { VideoPlayerSheet(video: $0.link, reply: $0.reply) }
         .sheet(item: $model.popup) { PopupSheet(popup: $0) }
         .sheet(isPresented: $model.showSettings) { SettingsView() }
         .alert("Find people", isPresented: $model.showSearch) {

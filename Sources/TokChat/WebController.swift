@@ -170,6 +170,11 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         webView.evaluateJavaScript("window.__tokchat && window.__tokchat.relayout()")
     }
 
+    /// Reconciles layout/restore/daily-limit state after returning from background or dismissing a sheet.
+    func syncLayout() {
+        webView.evaluateJavaScript("window.__tokchat && window.__tokchat.sync()")
+    }
+
     func setInsets(list: CGFloat, chat: CGFloat) {
         guard insets.list != list || insets.chat != chat else { return }
         insets = (list, chat)
