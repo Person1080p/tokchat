@@ -14,23 +14,32 @@ struct RootView: View {
         ZStack(alignment: .bottom) {
             ZStack(alignment: .top) {
                 // Full height: the chat list scrolls under the floating tab bar (the page pads its end).
-                MainWebHost(controller: model.web, cover: model.launchSnapshot)
+                MainWebHost(controller: model.web)
                     .ignoresSafeArea(.container, edges: .bottom)
-                if model.launchSnapshot != nil {
-                    // The picture itself is drawn by MainWebHost, in the web view's frame (a SwiftUI image here sat
-                    // ~17 pt off the live list); this is its "Updating" label.
-                    UpdatingLabel()
-                        .onTapGesture { model.launchSnapshot = nil }
-                        .transition(.opacity)
+                if model.cachedListMounted {
+                    CachedChatListView(
+                        chats: model.cachedChats,
+                        pendingConvId: model.pendingChat?.id,
+                        bottomInset: BottomBar.bottomPadding + BottomBar.height + 10,
+                        onScroll: { model.cachedScrollY = $0 },
+                        onSelect: { model.selectCachedChat($0) }
+                    )
+                    .ignoresSafeArea(.container, edges: .bottom)
+                    .opacity(model.showCachedList ? 1 : 0)
+                    .allowsHitTesting(model.showCachedList)
+                    .accessibilityHidden(!model.showCachedList)
                 }
                 if model.isLoading && model.progress < 1 {
                     ProgressView(value: model.progress)
                         .progressViewStyle(.linear)
                         .frame(height: 2)
+                        .allowsHitTesting(false)
                         .transition(.opacity)
                 } else if model.covering {
                     // The page has loaded but the chats are still coming in.
-                    LoadingBar().transition(.opacity)
+                    LoadingBar()
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
                 }
                 if let err = model.loadError {
                     LoadErrorView(message: err) { model.web.webView.reload() }
@@ -228,18 +237,6 @@ struct LoadingBar: View {
         .frame(height: 2)
         .clipped()
         .accessibilityLabel("Loading")
-    }
-}
-
-/// Over the saved chat list while the live one loads.
-struct UpdatingLabel: View {
-    var body: some View {
-        Label("Updating", systemImage: "arrow.triangle.2.circlepath")
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .glassCapsule()
-            .padding(.top, 10)
-            .accessibilityLabel("Chats, updating")
     }
 }
 #endif

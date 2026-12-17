@@ -99,32 +99,6 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
     }
     #endif
 
-    // MARK: Launch snapshot
-
-    private var snapshotTask: Task<Void, Never>?
-
-    /// Pictures the chat list a moment after it settles (only while it's what the screen shows).
-    private func scheduleSnapshot() {
-        snapshotTask?.cancel()
-        snapshotTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(1.5))
-            guard let self, !Task.isCancelled, let m = self.model, m.listReady, !m.chatOpen,
-                  m.playing == nil, m.popup == nil, !m.showSettings, UIApplication.shared.applicationState != .background,
-                  self.webView.window != nil else { return }
-            // Only the list at rest (scrolled to the top, nothing over it): a picture taken mid-update came out shifted.
-            let ok = (try? await self.webView.callAsyncJavaScript("return !!(window.__tokchat && window.__tokchat.snapshotOK())",
-                                                                  arguments: [:], in: nil, contentWorld: .page)) as? Bool
-            guard ok == true, !Task.isCancelled else { return }
-            do {
-                let image = try await self.webView.takeSnapshot(configuration: nil)
-                ListSnapshot.save(image)
-                log.info("chat list snapshot saved")
-            } catch {
-                log.error("chat list snapshot failed: \(error.localizedDescription, privacy: .public)")
-            }
-        }
-    }
-
     // MARK: Settings
 
     func installScripts() {
@@ -206,10 +180,16 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         return r as? String ?? "no-chat"
     }
 
-    /// Opens a conversation from a notification (if its row is on the page; otherwise the chat list shows).
-    func openConversation(_ id: String) async -> Bool {
-        let js = "return window.__tokchat ? window.__tokchat.openConversation(id) : false"
-        return (try? await webView.callAsyncJavaScript(js, arguments: ["id": id], in: nil, contentWorld: .page)) as? Bool ?? false
+    /// Opens a conversation by DOM row id or `data-conv-id` key (returns true if its row is on the page).
+    func openConversation(_ id: String, convKey: String = "") async -> Bool {
+        let js = "return window.__tokchat ? window.__tokchat.openConversation(id, convKey) : false"
+        return (try? await webView.callAsyncJavaScript(js, arguments: ["id": id, "convKey": convKey], in: nil, contentWorld: .page)) as? Bool ?? false
+    }
+
+    /// Syncs the native cached list's scroll offset onto the live web list scroller on handoff.
+    func setListScrollTop(_ y: CGFloat) {
+        let top = max(0, Int(y.rounded()))
+        webView.evaluateJavaScript("window.__tokchat && window.__tokchat.setListScrollTop && window.__tokchat.setListScrollTop(\(top))")
     }
 
     /// GET a TikTok API path from the page (signed-in session, TikTok's own request signing) and parse the JSON.
@@ -261,6 +241,7 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
     private func urlChanged(_ url: URL?) {
         guard let url else { return }
         model?.onMessages = Router.route(url) == .messages
+        model?.handleStateChange()
         switch Router.route(url) {
         case .blockedFeed:
             log.info("feed reached in-page: \(url.absoluteString, privacy: .public)")
@@ -326,7 +307,9 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         model?.loadError = nil
+        if let url = webView.url { model?.onMessages = Router.route(url) == .messages }
         applyInsets()
+        model?.handleDidFinishLoad()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -334,6 +317,7 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         guard e.code != NSURLErrorCancelled, !(e.domain == "WebKitErrorDomain" && e.code == 102) else { return }
         log.error("load failed: \(e.localizedDescription, privacy: .public)")
         model?.loadError = e.localizedDescription
+        model?.handleStateChange()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -407,16 +391,45 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
                 open(url)
             }
         case "convs":
-            let items = (body["items"] as? [[String: Any]] ?? []).compactMap { d -> Conversation? in
-                guard let id = d["id"] as? String else { return nil }
-                return Conversation(id: id, name: d["name"] as? String ?? "", preview: d["preview"] as? String ?? "")
+            let raw = body["items"] as? [[String: Any]] ?? []
+            let prevById = Dictionary((model?.cachedChats ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            var convs: [Conversation] = []
+            var cached: [CachedChat] = []
+            var avatars: [String: String] = [:]
+            convs.reserveCapacity(raw.count)
+            cached.reserveCapacity(raw.count)
+            for d in raw {
+                guard let id = d["id"] as? String, !id.isEmpty else { continue }
+                let prev = prevById[id]
+                let rawName = d["name"] as? String ?? ""
+                let name = rawName.isEmpty ? (prev?.name ?? "") : rawName
+                let preview = d["preview"] as? String ?? ""
+                let rawConvKey = d["convKey"] as? String ?? ""
+                let convKey = rawConvKey.isEmpty ? (prev?.convKey ?? "") : rawConvKey
+                let time = d["time"] as? String ?? ""
+                let unread = d["unread"] as? Bool ?? false
+                convs.append(Conversation(id: id, name: name, preview: preview))
+                cached.append(CachedChat(id: id, convKey: convKey, name: name, preview: preview, time: time, unread: unread))
+                if let av = d["avatar"] as? String, !av.isEmpty {
+                    avatars[id] = av
+                }
             }
-            ChatWatcher.shared.update(items)
-            if model?.listReady == true { scheduleSnapshot() }
+            ChatWatcher.shared.update(convs)
+            if !cached.isEmpty && (cached.contains { !$0.name.isEmpty } || (model?.cachedChats.isEmpty ?? true)) {
+                ChatListCache.save(cached, avatars: avatars)
+                model?.cachedChats = cached
+            }
         case "opening":
             // A chat row was tapped: the container pictures the list before the page switches to the chat.
+            // Skip the webView snapshot transition while the native cached list is covering the page.
             let go = { [weak self] in _ = self?.webView.evaluateJavaScript("window.__tokchat && window.__tokchat.go()") }
-            if let container { container.chatWillOpen(go: go) } else { go() }
+            if model?.showCachedList == true {
+                go()
+            } else if let container {
+                container.chatWillOpen(go: go)
+            } else {
+                go()
+            }
         case "state":
             model?.onMessages = body["messages"] as? Bool ?? false
             let open = body["chatOpen"] as? Bool ?? false
@@ -426,7 +439,7 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
             container?.pageState(chatOpen: open)
             applyInsets()
             model?.listReady = body["listReady"] as? Bool ?? false
-            if model?.listReady == true { scheduleSnapshot() }
+            model?.handleStateChange()
         case "haptic":
             // A message swiped far enough to reply to it (light), or held for its menu (medium).
             UIImpactFeedbackGenerator(style: body["style"] as? String == "medium" ? .medium : .light).impactOccurred()

@@ -38,40 +38,6 @@ final class MainWebContainer: UIView, UIGestureRecognizerDelegate {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    // MARK: Saved chat list
-
-    /// The saved picture of the chat list, over the page while it loads. Drawn in the web view's own bounds at its
-    /// natural size, so it lines up exactly with the live list that replaces it. A tap takes it away.
-    private lazy var coverView: UIImageView = {
-        let v = UIImageView()
-        v.contentMode = .top
-        v.clipsToBounds = true
-        v.backgroundColor = .black
-        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        v.isUserInteractionEnabled = true
-        v.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(coverTapped)))
-        return v
-    }()
-
-    func setCover(_ image: UIImage?) {
-        if let image {
-            coverView.layer.removeAllAnimations()
-            coverView.image = image
-            coverView.alpha = 1
-            coverView.frame = bounds
-            if coverView.superview == nil { addSubview(coverView) }
-            bringSubviewToFront(coverView)
-        } else if coverView.superview != nil, coverView.alpha == 1 {
-            UIView.animate(withDuration: 0.3, delay: 0, options: [.beginFromCurrentState]) {
-                self.coverView.alpha = 0
-            } completion: { done in
-                if done, self.coverView.alpha == 0 { self.coverView.removeFromSuperview() }
-            }
-        }
-    }
-
-    @objc private func coverTapped() { controller?.model?.launchSnapshot = nil }
-
     private var width: CGFloat { max(bounds.width, 1) }
 
     private func snapshot() -> UIView? {
@@ -223,14 +189,12 @@ final class MainWebContainer: UIView, UIGestureRecognizerDelegate {
 /// Puts the app's one main web view, in its transition container, on screen.
 struct MainWebHost: UIViewRepresentable {
     let controller: WebController
-    /// The saved chat list shown over the page while it loads.
-    var cover: UIImage?
     func makeUIView(context: Context) -> MainWebContainer {
         let c = MainWebContainer(webView: controller.webView)
         c.controller = controller
         controller.container = c
         return c
     }
-    func updateUIView(_ uiView: MainWebContainer, context: Context) { uiView.setCover(cover) }
+    func updateUIView(_ uiView: MainWebContainer, context: Context) {}
 }
 #endif

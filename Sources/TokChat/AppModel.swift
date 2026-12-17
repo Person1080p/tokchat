@@ -18,10 +18,17 @@ final class AppModel {
     var chatOpen = false
     /// The chat list is on screen with names (TikTok's or remembered ones).
     var listReady = false
-    /// The chat list as it last looked, shown over the page until the live list is drawn (at launch and whenever the
-    /// page reloads), so the screen is never black or TikTok's grey placeholder rows.
-    var launchSnapshot: UIImage? = ListSnapshot.load()
-    /// Waiting for the live chat list (a loading bar shows, over the saved picture if there is one).
+    /// Cached conversation rows shown as an interactive list while the live page loads underneath.
+    var cachedChats: [CachedChat] = ChatListCache.load()
+    /// Whether the interactive cached chat list is currently active over the live web view.
+    var showCachedList = false
+    /// Keeps CachedChatListView mounted briefly while its opacity fades out (hit-testing turns off immediately).
+    var cachedListMounted = false
+    /// A row tapped in the cached chat list while the live page is still loading.
+    var pendingChat: CachedChat?
+    /// Vertical scroll position of the cached chat list, synced onto the live web list on handoff.
+    var cachedScrollY: CGFloat = 0
+    /// Waiting for the live chat list (a loading bar shows, over the cached list if there is one).
     var covering = false
     var loadError: String?
 
@@ -34,6 +41,10 @@ final class AppModel {
 
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var coverTask: Task<Void, Never>?
+    @ObservationIgnored private var finishFallbackTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingOpenTask: Task<Void, Never>?
+    @ObservationIgnored private var unmountTask: Task<Void, Never>?
+    @ObservationIgnored private var openedPendingChat = false
     @ObservationIgnored private var started = false
 
     init() {
@@ -59,26 +70,132 @@ final class AppModel {
         }
     }
 
-    /// Shows the saved chat list until the page has drawn the live one (or something else is on screen), at most 15 s.
+    /// Shows the interactive cached chat list until the live list is ready (or another screen appears), at most 12 s.
     func coverWithSnapshot() {
         guard !chatOpen, playing == nil else { return }
-        if launchSnapshot == nil { launchSnapshot = ListSnapshot.load() }
+        if cachedChats.isEmpty { cachedChats = ChatListCache.load() }
         listReady = false
         covering = true
-        coverTask?.cancel()
+        pendingChat = nil
+        openedPendingChat = false
+        cachedScrollY = 0
+        unmountTask?.cancel()
+        unmountTask = nil
+        let hasCache = !cachedChats.isEmpty
+        showCachedList = hasCache
+        cachedListMounted = hasCache
+        cancelCoverTasks()
         coverTask = Task { [weak self] in
-            let started = Date()
-            while let self, !Task.isCancelled, Date().timeIntervalSince(started) < 15 {
-                try? await Task.sleep(for: .milliseconds(200))
-                if self.listReady || self.chatOpen || self.playing != nil || self.loadError != nil { break }
-                // Another page (the login page when signed out, a profile from a link) has loaded instead.
-                if Date().timeIntervalSince(started) > 1.5, !self.onMessages, !self.isLoading, self.web.webView.url != nil { break }
-            }
+            try? await Task.sleep(for: .seconds(12))
             guard let self, !Task.isCancelled else { return }
-            try? await Task.sleep(for: .milliseconds(200))
-            withAnimation(.easeOut(duration: 0.3)) {
-                self.launchSnapshot = nil
-                self.covering = false
+            self.dismissCachedList()
+        }
+    }
+
+    /// A row tapped in the cached chat list while the live page is loading underneath.
+    func selectCachedChat(_ chat: CachedChat) {
+        if pendingChat?.id == chat.id && openedPendingChat { return }
+        pendingChat = chat
+        if listReady {
+            openPendingChat(chat)
+        }
+    }
+
+    /// Called by WebController whenever `listReady`, `chatOpen`, `onMessages`, or load state changes.
+    func handleStateChange() {
+        guard covering || showCachedList else { return }
+        if chatOpen || playing != nil || loadError != nil {
+            dismissCachedList()
+            return
+        }
+        if !onMessages && !isLoading && web.webView.url != nil {
+            dismissCachedList()
+            return
+        }
+        if listReady {
+            handleListReady()
+        }
+    }
+
+    /// Event-driven handoff when the live chat list is ready on screen.
+    func handleListReady() {
+        guard covering || showCachedList else { return }
+        finishFallbackTask?.cancel()
+        finishFallbackTask = nil
+        if let pending = pendingChat {
+            if !openedPendingChat {
+                openPendingChat(pending)
+            }
+            return
+        }
+        if cachedScrollY > 2 {
+            web.setListScrollTop(cachedScrollY)
+        }
+        dismissCachedList()
+    }
+
+    /// Called by WebController when a navigation finishes: reveals non-messages pages immediately, or sets a short
+    /// fallback if `/messages` finishes with zero rows or an interstitial/captcha.
+    func handleDidFinishLoad() {
+        guard covering || showCachedList else { return }
+        if !onMessages {
+            dismissCachedList()
+            return
+        }
+        if listReady {
+            handleListReady()
+            return
+        }
+        finishFallbackTask?.cancel()
+        finishFallbackTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard let self, !Task.isCancelled else { return }
+            if !self.listReady {
+                self.dismissCachedList()
+            }
+        }
+    }
+
+    private func openPendingChat(_ chat: CachedChat) {
+        openedPendingChat = true
+        pendingOpenTask?.cancel()
+        pendingOpenTask = Task { [weak self] in
+            guard let self else { return }
+            let opened = await self.web.openConversation(chat.id, convKey: chat.convKey)
+            guard !Task.isCancelled else { return }
+            if !opened {
+                if self.cachedScrollY > 2 { self.web.setListScrollTop(self.cachedScrollY) }
+                self.dismissCachedList()
+                return
+            }
+            // Keep the cached list up until `chatOpen` becomes true, with a 2.5 s safety fallback.
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard !Task.isCancelled else { return }
+            self.dismissCachedList()
+        }
+    }
+
+    private func cancelCoverTasks() {
+        coverTask?.cancel(); coverTask = nil
+        finishFallbackTask?.cancel(); finishFallbackTask = nil
+        pendingOpenTask?.cancel(); pendingOpenTask = nil
+    }
+
+    private func dismissCachedList() {
+        cancelCoverTasks()
+        guard covering || showCachedList || pendingChat != nil else { return }
+        withAnimation(.easeOut(duration: 0.22)) {
+            showCachedList = false
+            covering = false
+            pendingChat = nil
+        }
+        openedPendingChat = false
+        if cachedListMounted {
+            unmountTask?.cancel()
+            unmountTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(300))
+                guard let self, !Task.isCancelled, !self.showCachedList else { return }
+                self.cachedListMounted = false
             }
         }
     }
@@ -131,6 +248,7 @@ final class AppModel {
         Task {
             let reply = await web.replyContext()
             playing = PlayingVideo(link: video, reply: reply)
+            handleStateChange()
         }
     }
 
@@ -170,8 +288,16 @@ final class AppModel {
         let store = WKWebsiteDataStore.default()
         let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
         await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records)
-        ListSnapshot.remove()
-        launchSnapshot = nil
+        ChatListCache.clear()
+        cachedChats = []
+        cancelCoverTasks()
+        unmountTask?.cancel()
+        unmountTask = nil
+        showCachedList = false
+        cachedListMounted = false
+        covering = false
+        pendingChat = nil
+        openedPendingChat = false
         web.load(Router.loginURL)
     }
 }
@@ -237,24 +363,6 @@ final class Settings {
         get { d.object(forKey: "layoutFixes") as? Bool ?? true }
         set { d.set(newValue, forKey: "layoutFixes") }
     }
-}
-
-/// A picture of the chat list, saved whenever it's on screen and complete, so the next launch can show it at once
-/// while TikTok's page loads (a cold start of the page takes several seconds).
-@MainActor
-enum ListSnapshot {
-    static var url: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("chat-list.jpg")
-    }
-    static func load() -> UIImage? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return UIImage(data: data, scale: UIScreen.main.scale)
-    }
-    static func save(_ image: UIImage) {
-        guard let data = image.jpegData(compressionQuality: 0.6) else { return }
-        try? data.write(to: url, options: .atomic)
-    }
-    static func remove() { try? FileManager.default.removeItem(at: url) }
 }
 
 enum AppInfo {

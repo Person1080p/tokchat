@@ -157,6 +157,47 @@ enum WebScripts {
       transform: none !important; filter: none !important; backdrop-filter: none !important; perspective: none !important;
       contain: none !important; will-change: auto !important;
     }
+
+    /* Rendered cards for message types TikTok web marks unsupported (shared comments, DM videos/photos, profiles, audio). */
+    .tc-replaced { display: none !important; }
+    .tc-card { max-width: 248px; border-radius: 16px; overflow: hidden; font: 15px/1.35 -apple-system, system-ui, sans-serif;
+      color: #fff; background: rgba(255, 255, 255, .11); border: .5px solid rgba(255, 255, 255, .12); }
+    .tc-card.tc-mine { background: rgba(14, 152, 224, .32); border-color: rgba(64, 196, 255, .28); }
+    .tc-cm-head { display: flex; align-items: center; gap: 7px; padding: 10px 12px 6px; }
+    .tc-cm-avt { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; flex: none; background: rgba(255,255,255,.12); }
+    .tc-cm-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+    .tc-cm-tag { font-size: 11px; color: rgba(255, 255, 255, .58); flex: none; }
+    .tc-cm-text { padding: 0 12px 10px; white-space: pre-wrap; word-break: break-word; }
+    .tc-cm-imgs { padding: 0 10px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .tc-cm-img { display: block; width: 100%; object-fit: cover; border-radius: 10px; background: rgba(255, 255, 255, .07); }
+    .tc-cm-vid { display: flex; align-items: center; gap: 9px; padding: 8px 10px; background: rgba(0, 0, 0, .28);
+      border-top: .5px solid rgba(255, 255, 255, .1); }
+    .tc-cm-vid:active { background: rgba(255, 255, 255, .1); }
+    .tc-cm-thumb { width: 34px; height: 46px; border-radius: 6px; object-fit: cover; flex: none; background: rgba(255,255,255,.08); }
+    .tc-cm-vmeta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .tc-cm-vtitle { font-size: 13px; font-weight: 600; }
+    .tc-cm-vsub { font-size: 11px; color: rgba(255, 255, 255, .62); }
+    .tc-cm-chev { width: 14px; height: 14px; flex: none; opacity: .55; }
+    .tc-dmvid { position: relative; background: #111; line-height: 0; border-radius: 16px; overflow: hidden; border: 0; }
+    .tc-dmvid video { display: block; width: 100%; height: 100%; object-fit: cover; background: #111; }
+    .tc-play { position: absolute; left: 50%; top: 50%; width: 48px; height: 48px; margin: -24px 0 0 -24px; border-radius: 50%;
+      background: rgba(0, 0, 0, .55); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+      display: flex; align-items: center; justify-content: center; pointer-events: none; border: .5px solid rgba(255,255,255,.22); }
+    .tc-dmimg { display: block; background: #111; border-radius: 16px; overflow: hidden; line-height: 0; border: 0; }
+    .tc-dmimg img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .tc-pill { display: flex; align-items: center; gap: 8px; padding: 10px 13px; font-size: 14px; color: rgba(255, 255, 255, .78); }
+    .tc-pill svg { width: 18px; height: 18px; flex: none; opacity: .72; }
+    .tc-prof { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+    .tc-prof img { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; flex: none; background: rgba(255,255,255,.1); }
+    .tc-prof-info { min-width: 0; flex: 1; }
+    .tc-prof-name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tc-prof-sub { font-size: 12px; color: rgba(255, 255, 255, .6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tc-audio { padding: 8px 10px; }
+    .tc-audio audio { width: 220px; height: 36px; display: block; }
+    #tc-img-view { position: fixed; inset: 0; z-index: 2147483647; background: rgba(0, 0, 0, .94);
+      display: flex; align-items: center; justify-content: center; padding: 20px; opacity: 0; transition: opacity .2s ease; }
+    #tc-img-view.on { opacity: 1; }
+    #tc-img-view img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 10px; }
     """#
 
     private static let main = #"""
@@ -365,14 +406,18 @@ enum WebScripts {
         }
       }
       // New messages (sent or received) pop in at the bottom, like iMessage. Not the history loading in.
-      let msgList = null, msgObs = null, msgSince = 0;
+      // Also upgrades unsupported message bubbles (shared comments, DM videos/photos, etc.) from TikTok's IM store.
+      let msgList = null, msgObs = null, msgSince = 0, enhanceQueued = false;
       function watchMessages() {
-        const ml = root.classList.contains('tc-chat-open') ? document.querySelector('[data-e2e="dm-new-message-list"]') : null;
-        if (ml === msgList) return;
+        const ml = (!narrow() || root.classList.contains('tc-chat-open'))
+          ? document.querySelector('[data-e2e="dm-new-message-list"]') : null;
+        if (ml === msgList) { if (ml) queueEnhance(ml); return; }
         if (msgObs) msgObs.disconnect();
         msgList = ml; msgSince = Date.now(); msgObs = null;
         if (!ml) return;
+        queueEnhance(ml);
         msgObs = new MutationObserver((muts) => {
+          queueEnhance(ml);
           if (Date.now() - msgSince < 1500) return;
           const items = ml.querySelectorAll('[data-e2e="dm-new-chat-item"]'), last = items[items.length - 1];
           if (!last || last.__tcIn) return;
@@ -389,6 +434,339 @@ enum WebScripts {
         el.style.transformOrigin = mine ? '100% 100%' : '0 100%';
         el.animate([{ opacity: 0, transform: 'translateY(18px) scale(.92)' }, { opacity: 1, transform: 'none' }],
           { duration: 380, easing: 'cubic-bezier(.2, .95, .25, 1.12)' });
+      }
+      // Render message types TikTok Web falls back to "[This message type isn't supported]" for, using the live
+      // Zustand IM store (every [data-index] row maps O(1) to state.messageMap.get(clientId)).
+      let cachedImStore = null;
+      function imStore(ml) {
+        if (cachedImStore && typeof cachedImStore.getState === 'function') return cachedImStore;
+        const anchor = ml || document.querySelector('[data-e2e="dm-new-message-list"], [data-e2e="dm-new-conversation-list"]');
+        if (!anchor) return null;
+        const key = Object.keys(anchor).find((k) => k.startsWith('__reactFiber$'));
+        let f = key ? anchor[key] : null;
+        for (let i = 0; i < 32 && f; i++, f = f.return) {
+          const st = f.memoizedProps && f.memoizedProps.store;
+          if (st && typeof st.getState === 'function') {
+            const s = st.getState();
+            if (s && s.messageMap && s.messageListMap) { cachedImStore = st; return st; }
+          }
+        }
+        return null;
+      }
+      function openImageLightbox(src) {
+        if (!src) return;
+        const old = document.getElementById('tc-img-view');
+        if (old) old.remove();
+        const box = document.createElement('div');
+        box.id = 'tc-img-view';
+        const img = document.createElement('img');
+        img.src = src;
+        box.appendChild(img);
+        const close = () => { box.classList.remove('on'); setTimeout(() => box.remove(), 200); };
+        box.addEventListener('click', close);
+        document.body.appendChild(box);
+        requestAnimationFrame(() => box.classList.add('on'));
+      }
+      const firstUrl = (u) => {
+        if (!u) return '';
+        if (typeof u === 'string') return /^https?:|^blob:|^data:/.test(u) ? u : '';
+        if (Array.isArray(u)) return u.find((x) => typeof x === 'string' && /^https?:/.test(x)) || '';
+        if (Array.isArray(u.url_list)) return u.url_list.find((x) => typeof x === 'string' && /^https?:/.test(x)) || '';
+        return '';
+      };
+      const fitBox = (w, h, maxW, maxH) => {
+        w = Number(w) || 0; h = Number(h) || 0;
+        if (!w || !h) return [Math.min(180, maxW), Math.min(240, maxH)];
+        const s = Math.min(maxW / w, maxH / h, 1);
+        return [Math.max(96, Math.round(w * s)), Math.max(80, Math.round(h * s))];
+      };
+      const parseMsgContent = (msg) => {
+        if (msg.content && typeof msg.content === 'object') return msg.content;
+        if (typeof msg.content === 'string') { try { return JSON.parse(msg.content); } catch (e) {} }
+        if (typeof msg.contentRaw === 'string' && msg.contentRaw.startsWith('{')) { try { return JSON.parse(msg.contentRaw); } catch (e) {} }
+        return {};
+      };
+      const mkPill = (mine, iconPath, label) => {
+        const card = document.createElement('div');
+        card.className = 'tc-card tc-pill' + (mine ? ' tc-mine' : '');
+        card.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+          iconPath + '</svg><span></span>';
+        card.querySelector('span').textContent = label;
+        return card;
+      };
+      function buildUnsupportedCard(msg, id, state) {
+        const t = Number(msg.type), mine = !!msg.isFromMe, c = parseMsgContent(msg);
+        // type 40 (ShareComment) / 1811 (ShareCommentCard)
+        if (t === 40 || t === 1811) {
+          const text = (c.comment || c.text || '').trim();
+          const author = (c.author_name || '').trim();
+          const avt = firstUrl(c.avatar_url);
+          const cover = firstUrl(c.cover_url);
+          const awemeId = c.aweme_id || c.comment_reply_aweme_id || '';
+          const imgs = Array.isArray(c.comment_image_list) ? c.comment_image_list : [];
+          if (!text && !imgs.length && !awemeId) return null;
+          const card = document.createElement('div');
+          card.className = 'tc-card' + (mine ? ' tc-mine' : '');
+          if (text) card.dataset.tcText = text;
+          if (awemeId) card.dataset.tcLink = 'https://www.tiktok.com/@_/video/' + awemeId;
+          const head = document.createElement('div');
+          head.className = 'tc-cm-head';
+          if (avt) {
+            const im = document.createElement('img');
+            im.className = 'tc-cm-avt'; im.src = avt; im.loading = 'lazy';
+            head.appendChild(im);
+          }
+          const nm = document.createElement('div');
+          nm.className = 'tc-cm-name'; nm.textContent = author || 'TikTok user';
+          const tag = document.createElement('div');
+          tag.className = 'tc-cm-tag'; tag.textContent = 'Comment';
+          head.append(nm, tag);
+          card.appendChild(head);
+          if (text) {
+            const p = document.createElement('div');
+            p.className = 'tc-cm-text'; p.textContent = text;
+            card.appendChild(p);
+          }
+          const imgUrls = imgs.map((x) => ({ src: firstUrl(x), w: x && x.width, h: x && x.height })).filter((x) => x.src);
+          if (imgUrls.length) {
+            const wrap = document.createElement('div');
+            wrap.className = 'tc-cm-imgs';
+            for (const it of imgUrls.slice(0, 3)) {
+              const im = document.createElement('img');
+              im.className = 'tc-cm-img'; im.src = it.src; im.loading = 'lazy';
+              const [bw, bh] = fitBox(it.w, it.h, 224, 280);
+              im.style.width = bw + 'px'; im.style.height = bh + 'px';
+              im.addEventListener('click', (e) => { e.stopPropagation(); openImageLightbox(it.src); });
+              wrap.appendChild(im);
+            }
+            card.appendChild(wrap);
+          }
+          if (awemeId) {
+            const vid = document.createElement('div');
+            vid.className = 'tc-cm-vid';
+            if (cover) {
+              const th = document.createElement('img');
+              th.className = 'tc-cm-thumb'; th.src = cover; th.loading = 'lazy';
+              vid.appendChild(th);
+            }
+            const meta = document.createElement('div');
+            meta.className = 'tc-cm-vmeta';
+            const vt = document.createElement('div');
+            vt.className = 'tc-cm-vtitle'; vt.textContent = 'Watch video';
+            meta.appendChild(vt);
+            const likes = Number(c.comment_like_count) || 0, replies = Number(c.comment_reply_count) || 0;
+            if (likes || replies) {
+              const vs = document.createElement('div');
+              vs.className = 'tc-cm-vsub';
+              const bits = [];
+              if (likes) bits.push(likes.toLocaleString() + (likes === 1 ? ' like' : ' likes'));
+              if (replies) bits.push(replies.toLocaleString() + (replies === 1 ? ' reply' : ' replies'));
+              vs.textContent = bits.join(' · ');
+              meta.appendChild(vs);
+            }
+            const chev = document.createElement('div');
+            chev.className = 'tc-cm-chev';
+            chev.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
+            vid.append(meta, chev);
+            vid.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const item = vid.closest('[data-e2e="dm-new-chat-item"]');
+              if (item) { lastChatItem = item; lastChatItemKey = item.id || ''; lastChatItemAt = Date.now(); }
+              post({ type: 'link', kind: 'video', url: 'https://www.tiktok.com/@_/video/' + awemeId });
+            });
+            card.appendChild(vid);
+          }
+          return card;
+        }
+        // type 1803 (DM VideoCard): iOS WebKit decodes TikTok's HEVC DM video natively.
+        if (t === 1803) {
+          const vi = msg.videoInfo || {}, cv = c.video || {};
+          const src = vi.mainUrl || vi.backupUrl || '';
+          const res = cv.resolution || {};
+          const [bw, bh] = fitBox(res.width, res.height, 210, 320);
+          if (!src && !(state && state.core && state.core.instance)) {
+            return mkPill(mine, '<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/>', 'Video — view in TikTok app');
+          }
+          const card = document.createElement('div');
+          card.className = 'tc-card tc-dmvid';
+          card.style.width = bw + 'px'; card.style.height = bh + 'px';
+          const v = document.createElement('video');
+          v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto';
+          if (src) v.src = src + '#t=0.001';
+          const play = document.createElement('div');
+          play.className = 'tc-play';
+          play.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><polygon points="7,4 20,12 7,20"/></svg>';
+          let refreshed = false;
+          const tryRefresh = async () => {
+            if (refreshed || !state || !state.core || !state.core.instance || !msg.instance) return;
+            refreshed = true;
+            try {
+              const conv = state.conversationMap && state.conversationMap.get(msg.conversationId || state.activeConversationId);
+              if (!conv || !conv.instance) return;
+              await state.core.instance.getMessages({ conversation: conv.instance, messages: [msg.instance], upsert: true });
+              const fresh = cachedImStore && cachedImStore.getState().messageMap.get(id);
+              const u = fresh && fresh.videoInfo && (fresh.videoInfo.mainUrl || fresh.videoInfo.backupUrl);
+              if (u && u !== src) v.src = u + '#t=0.001';
+            } catch (e) {}
+          };
+          if (!src || (msg.instance && msg.instance.needRefresh)) tryRefresh();
+          v.addEventListener('error', tryRefresh);
+          v.addEventListener('play', () => { play.style.display = 'none'; });
+          v.addEventListener('pause', () => { if (!v.controls) play.style.display = 'flex'; });
+          card.addEventListener('click', (e) => {
+            if (v.controls) return;
+            e.stopPropagation();
+            v.muted = false; v.controls = true; play.style.display = 'none';
+            v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
+          });
+          card.append(v, play);
+          return card;
+        }
+        // type 1802 (DM PictureCard): decrypt via SDK when url_list is present, else clean photo placeholder.
+        if (t === 1802) {
+          const res = (c.image && c.image.resolution) || (c.thumbnail && c.thumbnail.resolution) || {};
+          const hasUrls = !!(firstUrl(c.image) || firstUrl(c.thumbnail) || firstUrl(c.image_mint) || firstUrl(c.thumbnail_mint) ||
+            (msg.instance && Array.isArray(msg.instance.mediaInfoList) &&
+              msg.instance.mediaInfoList.some((m) => Array.isArray(m.urlInfoList) && m.urlInfoList.some((u) => u.urlList && u.urlList.length))));
+          const showImg = (url) => {
+            const [bw, bh] = fitBox(res.width, res.height, 210, 320);
+            const card = document.createElement('div');
+            card.className = 'tc-card tc-dmimg';
+            card.dataset.tcState = 'img';
+            card.style.width = bw + 'px'; card.style.height = bh + 'px';
+            const im = document.createElement('img');
+            im.src = url; im.loading = 'lazy';
+            card.addEventListener('click', (e) => { e.stopPropagation(); openImageLightbox(url); });
+            card.appendChild(im);
+            return card;
+          };
+          if (msg.pictureUrl) return showImg(msg.pictureUrl);
+          if (hasUrls && msg.api && typeof msg.api.decryptMedia === 'function') {
+            const [bw, bh] = fitBox(res.width, res.height, 210, 320);
+            const card = document.createElement('div');
+            card.className = 'tc-card tc-dmimg';
+            card.dataset.tcState = 'loading';
+            card.style.width = bw + 'px'; card.style.height = bh + 'px';
+            (async () => {
+              try {
+                await msg.api.decryptMedia({ fetchIndex: 0 });
+                let fresh = cachedImStore && cachedImStore.getState().messageMap.get(id);
+                if (!fresh || !fresh.pictureUrl) {
+                  await msg.api.decryptMedia({ fetchIndex: 1 });
+                  fresh = cachedImStore && cachedImStore.getState().messageMap.get(id);
+                }
+                if (fresh && fresh.pictureUrl && card.isConnected) {
+                  card.dataset.tcState = 'img';
+                  const im = document.createElement('img');
+                  im.src = fresh.pictureUrl;
+                  card.appendChild(im);
+                  card.addEventListener('click', (e) => { e.stopPropagation(); openImageLightbox(fresh.pictureUrl); });
+                }
+              } catch (e) {}
+            })();
+            return card;
+          }
+          return mkPill(mine, '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10.5" r="1.5"/><path d="m21 15-5-5L5 21"/>', 'Photo — view in TikTok app');
+        }
+        // type 1813 (AudioCard / voice message)
+        if (t === 1813 || t === 22) {
+          const au = c.audio || c.audio_card || c;
+          const src = msg.audioUrl || firstUrl(au) || firstUrl(au.url) || au.main_url || au.fallback_url || '';
+          if (src) {
+            const card = document.createElement('div');
+            card.className = 'tc-card tc-audio' + (mine ? ' tc-mine' : '');
+            const el = document.createElement('audio');
+            el.controls = true; el.preload = 'metadata'; el.src = src;
+            card.appendChild(el);
+            return card;
+          }
+          return mkPill(mine, '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>', 'Voice message — view in TikTok app');
+        }
+        // type 25 (ShareProfile)
+        if (t === 25) {
+          const handle = (c.unique_id || c.uniqueId || '').trim();
+          const name = (c.nickname || c.name || handle || '').trim();
+          const avt = firstUrl(c.avatar || c.avatar_thumb || c.avatar_url);
+          if (!name && !handle) return null;
+          const card = document.createElement('div');
+          card.className = 'tc-card tc-prof' + (mine ? ' tc-mine' : '');
+          if (handle) card.dataset.tcLink = 'https://www.tiktok.com/@' + handle;
+          if (avt) { const im = document.createElement('img'); im.src = avt; im.loading = 'lazy'; card.appendChild(im); }
+          const info = document.createElement('div');
+          info.className = 'tc-prof-info';
+          const n = document.createElement('div'); n.className = 'tc-prof-name'; n.textContent = name;
+          const s = document.createElement('div'); s.className = 'tc-prof-sub'; s.textContent = handle ? '@' + handle : 'TikTok profile';
+          info.append(n, s); card.appendChild(info);
+          if (handle) card.addEventListener('click', (e) => { e.stopPropagation(); location.href = 'https://www.tiktok.com/@' + handle; });
+          return card;
+        }
+        // type 1801 / 1804 / 1900 / 2000 (generic image/info/common cards with readable content)
+        if (t === 1801 || t === 1804 || t === 1900 || t === 2000) {
+          const img = firstUrl(c.image || c.thumbnail || (c.preview_hint && c.preview_hint.icon));
+          const title = (c.title && (c.title.text || c.title)) || (c.content && c.content.text) || '';
+          const link = (c.link_info && c.link_info.action_type_url) || c.url || '';
+          if (img) {
+            const card = document.createElement('div');
+            card.className = 'tc-card tc-dmimg';
+            const im = document.createElement('img');
+            im.src = img; im.loading = 'lazy'; im.style.maxWidth = '210px'; im.style.maxHeight = '280px';
+            card.addEventListener('click', (e) => { e.stopPropagation(); openImageLightbox(img); });
+            card.appendChild(im);
+            return card;
+          }
+          if (typeof title === 'string' && title.trim()) {
+            const card = mkPill(mine, '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>', title.trim());
+            card.dataset.tcText = title.trim();
+            if (link) card.dataset.tcLink = link;
+            return card;
+          }
+        }
+        // type 15 (HelloSticker: server strips payload to "placeholder" on web)
+        if (t === 15 && msg.contentRaw === 'placeholder') {
+          return mkPill(mine, '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/>', 'Say hi!');
+        }
+        return null;
+      }
+      function enhanceMessages(ml) {
+        const store = imStore(ml);
+        if (!store) return;
+        const state = store.getState();
+        const map = state && state.messageMap;
+        if (!map) return;
+        for (const row of ml.querySelectorAll('[data-index]')) {
+          const id = row.getAttribute('data-index');
+          if (!id) continue;
+          const msg = map.get(id);
+          if (!msg) continue;
+          const existing = row.querySelector('[data-tc-card]');
+          if (msg.isRecalled) {
+            if (existing) existing.remove();
+            const rep = row.querySelector('.tc-replaced');
+            if (rep) rep.classList.remove('tc-replaced');
+            continue;
+          }
+          if (existing) {
+            // Upgrade 1802 if pictureUrl arrived later.
+            if (Number(msg.type) === 1802 && msg.pictureUrl && existing.dataset.tcState !== 'img') {
+              const up = buildUnsupportedCard(msg, id, state);
+              if (up) { up.setAttribute('data-tc-card', id); existing.replaceWith(up); }
+            }
+            continue;
+          }
+          if (row.querySelector('[data-e2e="dm-new-message-text"], [data-e2e="dm-new-shared-video"]')) continue;
+          const tc = row.querySelector('[data-e2e="dm-new-chat-item"] [class*="DivTextContainer"]');
+          if (!tc || !tc.parentElement) continue;
+          const card = buildUnsupportedCard(msg, id, state);
+          if (!card) continue;
+          card.setAttribute('data-tc-card', id);
+          tc.classList.add('tc-replaced');
+          tc.parentElement.appendChild(card);
+        }
+      }
+      function queueEnhance(ml) {
+        if (enhanceQueued) return;
+        enhanceQueued = true;
+        requestAnimationFrame(() => { enhanceQueued = false; if (ml && ml.isConnected) enhanceMessages(ml); });
       }
       // Stabilize upward chat scrolling when older history loads:
       // 1. Registered at document-start, this capture listener defers TikTok's scroll handler until touch/momentum
@@ -757,7 +1135,7 @@ enum WebScripts {
         if (name && p.name !== name) { p.name = name; p.at = Date.now(); savePeople(); }
         if (src && p.src !== src && !loadingAvatar.has(id)) {
           loadingAvatar.add(id);
-          avatarCopy(src).then((d) => { p.avatar = d; p.src = src; p.at = Date.now(); savePeople(); fillPeople(); })
+          avatarCopy(src).then((d) => { p.avatar = d; p.src = src; p.at = Date.now(); savePeople(); fillPeople(); sendConversations(); })
             .catch(() => {}).finally(() => loadingAvatar.delete(id));
         }
       }
@@ -803,15 +1181,12 @@ enum WebScripts {
           if (hn || ha) remember(openConvId, hn, ha);
         }
       }
-      // Rows that show who they're with, real or remembered (the chat list is ready to be pictured).
-      const listReady = () => {
-        const rows = [...document.querySelectorAll('[data-e2e="dm-new-conversation-item"]')];
-        return rows.length > 0 && rows.some((r) => textOf(r.querySelector('[data-e2e="dm-new-conversation-nickname"]')) ||
-          r.querySelector('[data-tc-name]'));
-      };
+      // Live chat rows are mounted (names/avatars are already backfilled synchronously by fillPeople).
+      const listReady = () => document.querySelectorAll('[data-e2e="dm-new-conversation-item"]').length > 0;
 
-      // The conversation list, for message notifications: id, name, last-message line and time of each row shown.
+      // The conversation list, for message notifications and the interactive startup cache.
       let lastConvs = '';
+      const sentAvatars = new Map();
       function sendConversations() {
         const rows = document.querySelectorAll('[data-e2e="dm-new-conversation-item"]');
         if (!rows.length) return;
@@ -826,13 +1201,22 @@ enum WebScripts {
           const name = nameEl ? texts(nameEl).join(' ') : '';
           const parts = texts(row);
           if (name && parts[0] === texts(nameEl)[0]) parts.splice(0, texts(nameEl).length);
-          if (parts.length > 1) parts.pop();  // the time ("08:10", "11/24/2026"), which also changes by itself
-          return { id: row.id || name, name: name || (people[row.id] || {}).name || '', preview: parts.join(' ') };
+          const time = parts.length > 1 ? parts.pop() : '';
+          const id = row.id || name;
+          const convKey = row.getAttribute('data-conv-id') || '';
+          const unread = !!row.querySelector('[class*="Unread"], [class*="Badge"], [data-e2e*="unread"]');
+          const avt = (people[row.id] || {}).avatar || '';
+          return { id, convKey, name: name || (people[row.id] || {}).name || '', preview: parts.join(' '), time, unread, avt };
         }).filter((c) => c.id);
-        const key = JSON.stringify(items);
+        const key = JSON.stringify(items.map((c) => [c.id, c.convKey, c.name, c.preview, c.time, c.unread, c.avt ? c.avt.length : 0]));
         if (key === lastConvs) return;
         lastConvs = key;
-        post({ type: 'convs', items });
+        const payload = items.map((c) => {
+          const o = { id: c.id, convKey: c.convKey, name: c.name, preview: c.preview, time: c.time, unread: c.unread };
+          if (c.avt && sentAvatars.get(c.id) !== c.avt) { o.avatar = c.avt; sentAvatars.set(c.id, c.avt); }
+          return o;
+        });
+        post({ type: 'convs', items: payload });
       }
 
       // iOS turns the first tap into a hover when the page reveals something on hover (TikTok's ⋯ on each chat row),
@@ -976,7 +1360,7 @@ enum WebScripts {
       const svg = (k) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + ICON[k] + '</svg>';
       let press = null, menu = null;
       const msgBubble = (item) => {
-        const b = item.querySelector('[data-e2e="dm-new-message-text"], [data-e2e="dm-new-shared-video"]');
+        const b = item.querySelector('.tc-card, [data-e2e="dm-new-message-text"], [data-e2e="dm-new-shared-video"]');
         if (b) return b;
         const row = item.querySelector('[class*="DivMessageHorizontalContainer"]');
         if (!row) return item;
@@ -989,10 +1373,14 @@ enum WebScripts {
         return !!row && getComputedStyle(row).flexDirection === 'row-reverse';
       };
       const msgText = (item) => {
+        const card = item.querySelector('.tc-card[data-tc-text]');
+        if (card) return (card.dataset.tcText || '').trim();
         const t = item.querySelector('[data-e2e="dm-new-message-text"]');
         return t ? (t.innerText || t.textContent || '').trim() : '';
       };
       const msgLink = (item) => {
+        const card = item.querySelector('.tc-card[data-tc-link]');
+        if (card) return card.dataset.tcLink || '';
         const a = item.querySelector('[data-e2e="dm-new-shared-video"] a[href], a[href*="/video/"], a[href*="/photo/"]');
         return a ? a.href : '';
       };
@@ -1289,16 +1677,15 @@ enum WebScripts {
         showList() { listForced = true; tappedUntil = 0; clearTimeout(tapTimer); restoreConvId = ''; restoreConvKey = ''; layout(); },
         relayout() { listForced = false; tappedUntil = hasActiveChat(findChat()) ? 0 : Date.now() + 1500; layout(); },
         sync() { schedule(); },
-        replyInfo, reply, openConversation, stats, go, closeMenu: () => closeMenu(),
-        // The chat list is in its resting place (top of the list, nothing open over it): good to picture for launch.
-        snapshotOK() {
-          if (root.classList.contains('tc-chat-open') || document.getElementById('tcm')) return false;
-          const rows = document.querySelectorAll('[data-e2e="dm-new-conversation-item"]');
-          const sc = document.querySelector('[data-tc-scroll]');
-          if (!rows.length || (sc && sc.scrollTop > 2) || (document.scrollingElement && document.scrollingElement.scrollTop > 2)) return false;
-          return rows[0].getBoundingClientRect().top < 140;
+        setListScrollTop(y) {
+          const list = findList();
+          if (!list || root.classList.contains('tc-chat-open')) return;
+          markScroller(list);
+          const sc = document.querySelector('[data-tc-scroll]') || list;
+          if (sc) sc.scrollTop = Math.max(0, Number(y) || 0);
         },
-        resendConversations() { lastConvs = ''; sendConversations(); },
+        replyInfo, reply, openConversation, stats, go, closeMenu: () => closeMenu(),
+        resendConversations() { lastConvs = ''; sentAvatars.clear(); sendConversations(); },
         diag,
       };
       schedule();
