@@ -23,10 +23,14 @@ struct TokChatApp: App {
                 .onOpenURL { model.handleIncoming($0) }
                 .onChange(of: scenePhase) { _, phase in
                     ChatWatcher.shared.scenePhaseChanged(phase)
-                    if phase == .active { model.web.syncLayout() }
-                    if phase == .background, model.playing == nil {
-                        model.web.webView.pauseAllMediaPlayback()
-                        AudioFocusManager.shared.releaseAll()
+                    if phase == .active {
+                        model.web.syncLayout()
+                        AudioFocusManager.shared.appDidBecomeActive()
+                    } else if phase == .background {
+                        // Dismissing the video sheet tears down the WKWebView so WebKit.GPU drops
+                        // `tiktok.com` from Control Center and lets background music (YTP) resume.
+                        if model.playing != nil { model.playing = nil }
+                        AudioFocusManager.shared.appDidEnterBackground()
                     }
                 }
         }

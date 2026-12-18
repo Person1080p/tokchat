@@ -183,7 +183,6 @@ struct VideoPlayerSheet: View {
                 AudioFocusManager.shared.beginPlayback(source: "player")
             }
         }
-        .onDisappear { AudioFocusManager.shared.endPlayback(source: "player", immediate: true) }
     }
 }
 
@@ -347,7 +346,7 @@ struct PlayerWebView: UIViewRepresentable {
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.allowsPictureInPictureMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = false
         config.preferences.isElementFullscreenEnabled = true
         config.userContentController.addUserScript(WKUserScript(source: Self.frameGuard(initialMuted: initialMuted), injectionTime: .atDocumentStart, forMainFrameOnly: false))
         config.userContentController.add(WeakScriptHandler(context.coordinator), name: "tcplayer")
@@ -384,6 +383,7 @@ struct PlayerWebView: UIViewRepresentable {
         pinch.cancelsTouchesInView = false
         wv.addGestureRecognizer(pinch)
         context.coordinator.home = url
+        AudioFocusManager.shared.activePlayerWebView = wv
         #if targetEnvironment(simulator)
         WebController.debugPlayer = wv
         #endif
@@ -407,6 +407,12 @@ struct PlayerWebView: UIViewRepresentable {
         <body><iframe src="\(src)" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen></iframe>
         <script>
         window.__tcZoom = function () { try { var f = document.querySelector('iframe').contentWindow; return f.__tcZoom.apply(f, arguments); } catch (e) {} };
+        window.__tcPause = function () {
+          try {
+            var w = document.querySelector('iframe').contentWindow;
+            w.postMessage({ 'x-tiktok-player': true, type: 'pause', value: null }, '*');
+          } catch (e) {}
+        };
         (function () {
           var wantMuted = \(wantMuted);
           var applied = false;
@@ -464,12 +470,7 @@ struct PlayerWebView: UIViewRepresentable {
     func updateUIView(_ wv: WKWebView, context: Context) {}
 
     static func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) {
-        wv.closeAllMediaPresentations(completionHandler: nil)
-        wv.pauseAllMediaPlayback(completionHandler: nil)
-        wv.stopLoading()
-        wv.loadHTMLString("", baseURL: nil)
-        wv.configuration.userContentController.removeScriptMessageHandler(forName: "tcplayer")
-        AudioFocusManager.shared.endPlayback(source: "player", immediate: true)
+        AudioFocusManager.shared.playerClosed(wv)
     }
 
     @MainActor

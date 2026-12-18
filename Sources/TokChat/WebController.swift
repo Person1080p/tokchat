@@ -33,10 +33,11 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         config.websiteDataStore = .default()  // persistent: stays signed in
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.allowsPictureInPictureMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = false
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
+        AudioFocusManager.shared.mainWebView = webView
         webView.customUserAgent = Self.desktopUserAgent
         webView.allowsBackForwardNavigationGestures = true
         webView.navigationDelegate = self

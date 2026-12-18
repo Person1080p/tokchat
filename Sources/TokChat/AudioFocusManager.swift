@@ -1,20 +1,28 @@
 #if os(iOS)
 import AVFoundation
 import Foundation
+import MediaPlayer
 import os
+import UIKit
+import WebKit
 
-/// Coordinates `AVAudioSession` focus so TikTok videos play with sound even on the silent switch,
-/// and background music apps (like YTP Music) automatically resume once playback pauses, ends,
-/// or the video sheet closes.
+/// Coordinates `AVAudioSession` focus and `WKWebView` media teardown so TikTok videos play with sound
+/// even on the silent switch, never linger as `tiktok.com` in Control Center after closing a video or
+/// leaving TokChat, and reliably resume background music apps (like YTP Music).
 ///
 /// Key iOS / WebKit behavior:
-/// 1. At idle, keep `.ambient` so opening TokChat never interrupts background audio.
-/// 2. While a video or DM audio is active, switch to `.playback` (`.moviePlayback`) and activate.
-/// 3. When playback stops or the player closes, call `setActive(false, options: .notifyOthersOnDeactivation)`
-///    so iOS delivers `AVAudioSession.InterruptionType.ended` with `.shouldResume` to the interrupted app.
-/// 4. Because `WKWebView` renders audio in an out-of-process GPU/WebContent process, CoreAudio can return
-///    `AVAudioSessionErrorCodeIsBusy` for a few hundred milliseconds after `pauseAllMediaPlayback()`, so we
-///    retry deactivation briefly until WebKit finishes releasing its audio units.
+/// - `WKWebView` plays HTML5 media in an out-of-process `com.apple.WebKit.GPU` process that claims
+///   both CoreAudio and `MPNowPlayingInfoCenter` (`tiktok.com`).
+/// - Calling `setActive(false, options: .notifyOthersOnDeactivation)` *before* `WebKit.GPU` finishes
+///   tearing down its audio units is ignored or fails silently because `WebKit.GPU` still holds audio.
+/// - Therefore, on close or backgrounding we:
+///   1. Begin a short `UIBackgroundTask` so iOS does not freeze TokChat mid-teardown on app switch.
+///   2. Pause & suspend media on all active `WKWebView`s (`closeAllMediaPresentations`,
+///      `pauseAllMediaPlayback`, `setAllMediaPlaybackSuspended(true)`) and unload torn-down players.
+///   3. Clear `MPNowPlayingInfoCenter.default().nowPlayingInfo`.
+///   4. Wait briefly (~280 ms) for `WebKit.GPU` to drop its audio session, then explicitly activate +
+///      deactivate the app's `AVAudioSession` with `.notifyOthersOnDeactivation` (retrying if busy)
+///      so iOS is guaranteed to deliver `.ended` + `.shouldResume` to YTP Music, then restore `.ambient`.
 @MainActor
 final class AudioFocusManager {
     static let shared = AudioFocusManager()
@@ -24,6 +32,9 @@ final class AudioFocusManager {
     private var hasExclusiveFocus = false
     private var releaseTask: Task<Void, Never>?
 
+    weak var mainWebView: WKWebView?
+    weak var activePlayerWebView: WKWebView?
+
     private init() {}
 
     /// Call once at launch so TokChat does not interrupt background music while browsing chats.
@@ -32,7 +43,7 @@ final class AudioFocusManager {
         try? AVAudioSession.sharedInstance().setCategory(.ambient, mode: .default, options: [])
     }
 
-    /// Acquires exclusive `.playback` focus for a video or DM voice/video message.
+    /// Acquires exclusive `.playback` focus for an audible video or DM voice/video message.
     func beginPlayback(source: String) {
         releaseTask?.cancel()
         releaseTask = nil
@@ -48,43 +59,131 @@ final class AudioFocusManager {
         }
     }
 
-    /// Releases focus for `source`. When no sources remain active, deactivates the audio session with
-    /// `.notifyOthersOnDeactivation` so interrupted music apps (e.g. YTP Music) resume.
+    /// Releases focus when a video/audio pauses or ends while its view is still on screen.
     func endPlayback(source: String, immediate: Bool = false) {
         activeSources.remove(source)
         guard activeSources.isEmpty else { return }
-        scheduleRelease(delayMs: immediate ? 0 : 450)
+        scheduleRelease(delayMs: immediate ? 260 : 500, suspendWebViews: false, unloadPlayer: nil)
     }
 
-    /// Force-releases any held audio focus (e.g. when entering background with no active video sheet).
-    func releaseAll() {
+    /// Called when `PlayerWebView` is dismantled (video sheet closed): tears down the WebKit player
+    /// completely so `WebKit.GPU` releases CoreAudio & `tiktok.com` Now Playing, then notifies other apps.
+    func playerClosed(_ webView: WKWebView) {
+        if activePlayerWebView === webView {
+            activePlayerWebView = nil
+        }
+        activeSources.remove("player")
+        guard activeSources.isEmpty else {
+            teardownPlayerWebView(webView)
+            return
+        }
+        scheduleRelease(delayMs: 280, suspendWebViews: false, unloadPlayer: webView)
+    }
+
+    /// Called when TokChat enters the background (even mid-video): suspends all WebKit media playback,
+    /// drops `tiktok.com` from Control Center, and hands audio back to interrupted apps inside a background task.
+    func appDidEnterBackground() {
+        let hadAudio = hasExclusiveFocus || !activeSources.isEmpty || activePlayerWebView != nil
         activeSources.removeAll()
-        scheduleRelease(delayMs: 0)
+        if let playerWV = activePlayerWebView {
+            playerWV.evaluateJavaScript("window.__tcPause && window.__tcPause()", completionHandler: nil)
+        }
+        guard hadAudio else {
+            Task { @MainActor in
+                await mainWebView?.pauseAllMediaPlayback()
+                await mainWebView?.setAllMediaPlaybackSuspended(true)
+            }
+            return
+        }
+        scheduleRelease(delayMs: 280, suspendWebViews: true, unloadPlayer: nil)
     }
 
-    private func scheduleRelease(delayMs: Int) {
+    /// Called when TokChat returns to the foreground so media can play again if the user taps play.
+    func appDidBecomeActive() {
+        Task { @MainActor in
+            await mainWebView?.setAllMediaPlaybackSuspended(false)
+            await activePlayerWebView?.setAllMediaPlaybackSuspended(false)
+        }
+    }
+
+    private func teardownPlayerWebView(_ wv: WKWebView) {
+        wv.evaluateJavaScript("window.__tcPause && window.__tcPause()", completionHandler: nil)
+        wv.closeAllMediaPresentations(completionHandler: nil)
+        wv.pauseAllMediaPlayback(completionHandler: nil)
+        wv.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        wv.stopLoading()
+        wv.loadHTMLString("", baseURL: nil)
+        wv.configuration.userContentController.removeScriptMessageHandler(forName: "tcplayer")
+    }
+
+    private func scheduleRelease(delayMs: Int, suspendWebViews: Bool, unloadPlayer: WKWebView?) {
         releaseTask?.cancel()
+        if let unloadPlayer {
+            teardownPlayerWebView(unloadPlayer)
+        }
         releaseTask = Task { @MainActor [weak self] in
+            var bgTask = UIBackgroundTaskIdentifier.invalid
+            bgTask = UIApplication.shared.beginBackgroundTask(withName: "tokchat.audio.release") {
+                if bgTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTask)
+                    bgTask = .invalid
+                }
+            }
+            defer {
+                if bgTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTask)
+                    bgTask = .invalid
+                }
+            }
+
+            guard let self else { return }
+
+            if suspendWebViews {
+                if let playerWV = self.activePlayerWebView {
+                    await playerWV.closeAllMediaPresentations()
+                    await playerWV.pauseAllMediaPlayback()
+                    await playerWV.setAllMediaPlaybackSuspended(true)
+                }
+                if let mainWV = self.mainWebView {
+                    await mainWV.closeAllMediaPresentations()
+                    await mainWV.pauseAllMediaPlayback()
+                    await mainWV.setAllMediaPlaybackSuspended(true)
+                }
+            }
+
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+
             if delayMs > 0 {
                 try? await Task.sleep(for: .milliseconds(delayMs))
             }
-            guard let self, !Task.isCancelled, self.activeSources.isEmpty else { return }
-            let retryDelays = [0, 180, 450, 900]
+            guard !Task.isCancelled, self.activeSources.isEmpty else { return }
+
+            // Retry deactivation briefly in case WebKit's GPU process is still finishing audio unit teardown.
+            let retryDelays = [0, 220, 500]
             for wait in retryDelays {
                 if wait > 0 {
                     try? await Task.sleep(for: .milliseconds(wait))
                 }
                 guard !Task.isCancelled, self.activeSources.isEmpty else { return }
-                if self.tryDeactivateAndNotifyOthers() {
+                if self.bounceAndNotifyOthers() {
                     return
                 }
             }
         }
     }
 
-    private func tryDeactivateAndNotifyOthers() -> Bool {
+    /// Deactivates `.playback` with `.notifyOthersOnDeactivation` so iOS delivers `.ended` + `.shouldResume`
+    /// to interrupted music apps (e.g. YTP Music). When in the foreground (e.g. closing the video sheet),
+    /// bounces `setActive(true)` first (non-throwing) in case `WebKit.GPU` already silently dropped its own
+    /// audio session without notifying others.
+    private func bounceAndNotifyOthers() -> Bool {
         let session = AVAudioSession.sharedInstance()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         do {
+            if UIApplication.shared.applicationState == .active {
+                try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+                try? session.setActive(true)
+            }
             try session.setActive(false, options: .notifyOthersOnDeactivation)
             hasExclusiveFocus = false
             try? session.setCategory(.ambient, mode: .default, options: [])
