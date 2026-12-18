@@ -1688,6 +1688,19 @@ enum WebScripts {
         resendConversations() { lastConvs = ''; sentAvatars.clear(); sendConversations(); },
         diag,
       };
+      // Track inline DM video/audio playback so TokChat acquires `.playback` only while audible media plays
+      // and releases audio focus (resuming background music like YTP Music) when it pauses or ends.
+      let lastMediaPlaying = false;
+      const syncMediaFocus = () => {
+        const playing = [...document.querySelectorAll('video, audio')].some((el) => !el.paused && !el.ended && !el.muted && el.volume > 0);
+        if (playing === lastMediaPlaying) return;
+        lastMediaPlaying = playing;
+        post({ type: 'media', playing });
+      };
+      for (const ev of ['play', 'playing', 'pause', 'ended', 'volumechange']) {
+        document.addEventListener(ev, syncMediaFocus, true);
+      }
+
       schedule();
     })();
     """#

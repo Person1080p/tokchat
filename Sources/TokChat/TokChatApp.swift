@@ -8,8 +8,9 @@ struct TokChatApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        // Videos play with sound even when the ringer switch is on silent.
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        // Start in `.ambient` so opening TokChat never interrupts background music (e.g. YTP Music);
+        // `AudioFocusManager` switches to `.playback` while a video plays and notifies others on deactivation.
+        AudioFocusManager.shared.configureIdle()
         ChatWatcher.shared.register()
     }
 
@@ -23,6 +24,10 @@ struct TokChatApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     ChatWatcher.shared.scenePhaseChanged(phase)
                     if phase == .active { model.web.syncLayout() }
+                    if phase == .background, model.playing == nil {
+                        model.web.webView.pauseAllMediaPlayback()
+                        AudioFocusManager.shared.releaseAll()
+                    }
                 }
         }
     }

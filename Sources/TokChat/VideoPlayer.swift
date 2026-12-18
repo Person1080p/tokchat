@@ -172,6 +172,8 @@ struct VideoPlayerSheet: View {
         }
         .presentationBackground(.black)
         .sheet(isPresented: $showComments) { CommentsSheet(videoID: video.id) }
+        .onAppear { AudioFocusManager.shared.beginPlayback(source: "player") }
+        .onDisappear { AudioFocusManager.shared.endPlayback(source: "player", immediate: true) }
     }
 }
 
@@ -284,6 +286,19 @@ struct PlayerWebView: UIViewRepresentable {
           : /profile/i.test(label) ? 'profile' : 'none';
         try { window.webkit.messageHandlers.tcplayer.postMessage({ action, label, href: appLink({ href, classList: { contains: () => false } }) ? '' : href }); } catch (err) {}
       }, true);
+
+      // Report audible media state so TokChat holds `.playback` audio focus while playing and releases it
+      // (resuming background music like YTP Music) when the video pauses or finishes.
+      let lastAudio = null;
+      const syncAudio = () => {
+        const playing = [...document.querySelectorAll('video, audio')].some((el) => !el.paused && !el.ended && !el.muted && el.volume > 0);
+        if (playing === lastAudio) return;
+        lastAudio = playing;
+        try { window.webkit.messageHandlers.tcplayer.postMessage({ audio: playing ? 'playing' : 'stopped' }); } catch (e) {}
+      };
+      for (const ev of ['play', 'playing', 'pause', 'ended', 'volumechange']) {
+        document.addEventListener(ev, syncAudio, true);
+      }
     })();
     """#
 
@@ -295,7 +310,7 @@ struct PlayerWebView: UIViewRepresentable {
         config.allowsPictureInPictureMediaPlayback = true
         config.preferences.isElementFullscreenEnabled = true
         config.userContentController.addUserScript(WKUserScript(source: Self.frameGuard, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        config.userContentController.add(context.coordinator, name: "tcplayer")
+        config.userContentController.add(WeakScriptHandler(context.coordinator), name: "tcplayer")
         context.coordinator.onFailed = onFailed
         context.coordinator.onAction = onAction
         config.userContentController.addUserScript(WKUserScript(
@@ -353,6 +368,15 @@ struct PlayerWebView: UIViewRepresentable {
 
     func updateUIView(_ wv: WKWebView, context: Context) {}
 
+    static func dismantleUIView(_ wv: WKWebView, coordinator: Coordinator) {
+        wv.closeAllMediaPresentations(completionHandler: nil)
+        wv.pauseAllMediaPlayback(completionHandler: nil)
+        wv.stopLoading()
+        wv.loadHTMLString("", baseURL: nil)
+        wv.configuration.userContentController.removeScriptMessageHandler(forName: "tcplayer")
+        AudioFocusManager.shared.endPlayback(source: "player", immediate: true)
+    }
+
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate, WKScriptMessageHandler {
         let onOpen: @MainActor (URL) -> Void
@@ -362,6 +386,14 @@ struct PlayerWebView: UIViewRepresentable {
 
         /// The player failed: reload it once (it's usually a passing hiccup), then let the sheet say so.
         func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let d = message.body as? [String: Any], let audio = d["audio"] as? String {
+                if audio == "playing" {
+                    AudioFocusManager.shared.beginPlayback(source: "player")
+                } else {
+                    AudioFocusManager.shared.endPlayback(source: "player", immediate: false)
+                }
+                return
+            }
             if let d = message.body as? [String: Any], let action = d["action"] as? String {
                 let href = (d["href"] as? String).flatMap(URL.init(string:))
                 log.info("player tap: \(action, privacy: .public) (\(d["label"] as? String ?? "", privacy: .public))")

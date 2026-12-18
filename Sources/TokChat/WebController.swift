@@ -451,6 +451,13 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
             }
         case "limitPassed":
             log.info("passed TikTok's daily limit screen")
+        case "media":
+            let playing = body["playing"] as? Bool ?? false
+            if playing {
+                AudioFocusManager.shared.beginPlayback(source: "chat")
+            } else {
+                AudioFocusManager.shared.endPlayback(source: "chat", immediate: false)
+            }
         default:
             break
         }
