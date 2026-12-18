@@ -108,9 +108,15 @@ struct VideoPlayerSheet: View {
 
     var body: some View {
         NavigationStack {
-            PlayerWebView(url: useEmbed ? video.embedURL : video.playerURL, onSwipeUp: swipeAction,
+            PlayerWebView(url: useEmbed ? video.embedURL : video.playerURL,
+                          initialMuted: Settings.shared.videosMuted,
+                          onSwipeUp: swipeAction,
                           onFailed: { playerFailed = true }, onAction: handlePlayerTap,
-                          onEdgeBack: { dismiss() }) { url in
+                          onEdgeBack: { dismiss() },
+                          onMutedChanged: { muted in
+                              Settings.shared.videosMuted = muted
+                              model.web.syncVideoMuted(muted)
+                          }) { url in
                 // A tap on a creator, sound or "watch on TikTok" link: close and route it in the main view.
                 dismiss()
                 Task {
@@ -172,27 +178,37 @@ struct VideoPlayerSheet: View {
         }
         .presentationBackground(.black)
         .sheet(isPresented: $showComments) { CommentsSheet(videoID: video.id) }
-        .onAppear { AudioFocusManager.shared.beginPlayback(source: "player") }
+        .onAppear {
+            if !Settings.shared.videosMuted {
+                AudioFocusManager.shared.beginPlayback(source: "player")
+            }
+        }
         .onDisappear { AudioFocusManager.shared.endPlayback(source: "player", immediate: true) }
     }
 }
 
 struct PlayerWebView: UIViewRepresentable {
     let url: URL
+    var initialMuted: Bool = false
     var onSwipeUp: (@MainActor () -> Void)?
     var onFailed: (@MainActor () -> Void)?
     var onAction: (@MainActor (String, URL?) -> Void)?
     /// A swipe in from the left edge (closes the player).
     var onEdgeBack: (@MainActor () -> Void)?
+    var onMutedChanged: (@MainActor (Bool) -> Void)?
     let onOpen: @MainActor (URL) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onOpen: onOpen) }
 
     /// Runs in the player's frame. When TikTok's player fails it shows a carousel of other creators' videos (a feed
     /// by another name): links to any video but this one are hidden, and the failure is reported so the app can retry.
-    static let frameGuard = #"""
+    static func frameGuard(initialMuted: Bool) -> String {
+        let wantMuted = initialMuted ? "true" : "false"
+        return #"""
     (() => {
       if (!/^\/(player|embed)\//.test(location.pathname)) return;
+      const WANT_MUTED = __TC_WANT_MUTED__;
+      const isEmbed = /^\/embed\//.test(location.pathname);
       const id = (location.pathname.match(/(\d{8,})/) || [])[1];
       // A press and hold on the player selects nothing (it showed Copy / Translate over the video).
       const noSelect = document.createElement('style');
@@ -299,8 +315,32 @@ struct PlayerWebView: UIViewRepresentable {
       for (const ev of ['play', 'playing', 'pause', 'ended', 'volumechange']) {
         document.addEventListener(ev, syncAudio, true);
       }
+
+      // Fallback mute control for /embed/ pages (which don't expose the /player/v1/ x-tiktok-player postMessage API).
+      if (isEmbed) {
+        let embedApplied = false;
+        let embedGraceUntil = 0;
+        const applyEmbedMute = (el) => {
+          if (!el || embedApplied) return;
+          embedApplied = true;
+          embedGraceUntil = Date.now() + 900;
+          el.muted = WANT_MUTED;
+          if (!WANT_MUTED && el.volume === 0) el.volume = 1;
+          syncAudio();
+        };
+        document.addEventListener('play', (e) => {
+          if (e.target && /^(VIDEO|AUDIO)$/.test(e.target.tagName)) applyEmbedMute(e.target);
+        }, true);
+        document.addEventListener('volumechange', (e) => {
+          if (!embedApplied || Date.now() < embedGraceUntil) return;
+          const el = e.target;
+          if (!el || !/^(VIDEO|AUDIO)$/.test(el.tagName)) return;
+          try { window.webkit.messageHandlers.tcplayer.postMessage({ muted: !!(el.muted || el.volume === 0) }); } catch (err) {}
+        }, true);
+      }
     })();
-    """#
+    """#.replacingOccurrences(of: "__TC_WANT_MUTED__", with: wantMuted)
+    }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -309,10 +349,12 @@ struct PlayerWebView: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.allowsPictureInPictureMediaPlayback = true
         config.preferences.isElementFullscreenEnabled = true
-        config.userContentController.addUserScript(WKUserScript(source: Self.frameGuard, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        config.userContentController.addUserScript(WKUserScript(source: Self.frameGuard(initialMuted: initialMuted), injectionTime: .atDocumentStart, forMainFrameOnly: false))
         config.userContentController.add(WeakScriptHandler(context.coordinator), name: "tcplayer")
         context.coordinator.onFailed = onFailed
         context.coordinator.onAction = onAction
+        context.coordinator.onMutedChanged = onMutedChanged
+        context.coordinator.initialMuted = initialMuted
         config.userContentController.addUserScript(WKUserScript(
             source: "document.documentElement.style.background = '#000'; addEventListener('DOMContentLoaded', () => { document.body.style.background = '#000'; });",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -348,21 +390,74 @@ struct PlayerWebView: UIViewRepresentable {
         if url.path.lowercased().hasPrefix("/player/") {
             // Opened as a page of its own, TikTok's player now answers "rate limited" and shows a "Watch this video
             // on TikTok" app promo. Embedded in an iframe, the way websites use it, it plays.
-            wv.loadHTMLString(Self.framePage(url), baseURL: Coordinator.frameBase)
+            wv.loadHTMLString(Self.framePage(url, muted: initialMuted), baseURL: Coordinator.frameBase)
         } else {
             wv.load(URLRequest(url: url))
         }
         return wv
     }
 
-    static func framePage(_ url: URL) -> String {
+    static func framePage(_ url: URL, muted: Bool = false) -> String {
         let src = url.absoluteString.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
+        let wantMuted = muted ? "true" : "false"
         return """
         <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
         <style>html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
         iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }</style></head>
         <body><iframe src="\(src)" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen></iframe>
-        <script>window.__tcZoom = function () { try { var f = document.querySelector('iframe').contentWindow; return f.__tcZoom.apply(f, arguments); } catch (e) {} };</script></body></html>
+        <script>
+        window.__tcZoom = function () { try { var f = document.querySelector('iframe').contentWindow; return f.__tcZoom.apply(f, arguments); } catch (e) {} };
+        (function () {
+          var wantMuted = \(wantMuted);
+          var applied = false;
+          var graceUntil = 0;
+          var lastReported = null;
+          var post = function (msg) { try { window.webkit.messageHandlers.tcplayer.postMessage(msg); } catch (e) {} };
+          var send = function (type, value) {
+            try {
+              var w = document.querySelector('iframe').contentWindow;
+              w.postMessage({ 'x-tiktok-player': true, type: type, value: value === undefined ? null : value }, '*');
+            } catch (e) {}
+          };
+          var applyDesired = function () {
+            applied = true;
+            graceUntil = Date.now() + 900;
+            if (wantMuted) {
+              send('mute');
+            } else {
+              send('unMute');
+              send('changeVolume', 100);
+            }
+          };
+          window.addEventListener('message', function (ev) {
+            var d = ev.data;
+            if (!d || !d['x-tiktok-player']) return;
+            if (d.type === 'onPlayerReady') {
+              applyDesired();
+              setTimeout(function () {
+                if (lastReported !== null && lastReported !== wantMuted && Date.now() <= graceUntil + 300) {
+                  applyDesired();
+                }
+              }, 350);
+              return;
+            }
+            if (d.type === 'onStateChange' && d.value === 1 && !applied) {
+              applyDesired();
+              return;
+            }
+            if (d.type === 'onMute') {
+              var m = !!d.value;
+              lastReported = m;
+              if (!applied || Date.now() < graceUntil) {
+                if (m !== wantMuted) applyDesired();
+                return;
+              }
+              wantMuted = m;
+              post({ muted: m });
+            }
+          });
+        })();
+        </script></body></html>
         """
     }
 
@@ -382,10 +477,22 @@ struct PlayerWebView: UIViewRepresentable {
         let onOpen: @MainActor (URL) -> Void
         var onFailed: (@MainActor () -> Void)?
         var onAction: (@MainActor (String, URL?) -> Void)?
+        var onMutedChanged: (@MainActor (Bool) -> Void)?
+        var initialMuted = false
         private var retried = false
 
         /// The player failed: reload it once (it's usually a passing hiccup), then let the sheet say so.
         func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let d = message.body as? [String: Any], let muted = d["muted"] as? Bool {
+                initialMuted = muted
+                onMutedChanged?(muted)
+                if muted {
+                    AudioFocusManager.shared.endPlayback(source: "player", immediate: false)
+                } else {
+                    AudioFocusManager.shared.beginPlayback(source: "player")
+                }
+                return
+            }
             if let d = message.body as? [String: Any], let audio = d["audio"] as? String {
                 if audio == "playing" {
                     AudioFocusManager.shared.beginPlayback(source: "player")
@@ -405,7 +512,7 @@ struct PlayerWebView: UIViewRepresentable {
             if !retried {
                 retried = true
                 if home.path.lowercased().hasPrefix("/player/") {
-                    wv.loadHTMLString(PlayerWebView.framePage(home), baseURL: Self.frameBase)
+                    wv.loadHTMLString(PlayerWebView.framePage(home, muted: initialMuted), baseURL: Self.frameBase)
                 } else {
                     wv.load(URLRequest(url: home))
                 }

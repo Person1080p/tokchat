@@ -105,9 +105,13 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         let ucc = webView.configuration.userContentController
         ucc.removeAllUserScripts()
         let s = Settings.shared
-        let opts = WebScripts.Options(phoneLayout: s.layout == .phone, layoutFixes: s.layoutFixes)
+        let opts = WebScripts.Options(phoneLayout: s.layout == .phone, layoutFixes: s.layoutFixes, videosMuted: s.videosMuted)
         ucc.addUserScript(WKUserScript(source: WebScripts.bootstrap(opts), injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView.configuration.defaultWebpagePreferences.preferredContentMode = s.layout == .phone ? .mobile : .desktop
+    }
+
+    func syncVideoMuted(_ muted: Bool) {
+        webView.evaluateJavaScript("window.__tokchat && window.__tokchat.setMuted && window.__tokchat.setMuted(\(muted ? "true" : "false"))")
     }
 
     // MARK: Navigation commands
@@ -457,6 +461,10 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
                 AudioFocusManager.shared.beginPlayback(source: "chat")
             } else {
                 AudioFocusManager.shared.endPlayback(source: "chat", immediate: false)
+            }
+        case "mute":
+            if let muted = body["muted"] as? Bool {
+                Settings.shared.videosMuted = muted
             }
         default:
             break

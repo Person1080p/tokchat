@@ -363,6 +363,12 @@ final class Settings {
         get { d.object(forKey: "layoutFixes") as? Bool ?? true }
         set { d.set(newValue, forKey: "layoutFixes") }
     }
+
+    /// Persistent mute preference for TikTok videos & inline DM videos (defaults to unmuted).
+    var videosMuted: Bool {
+        get { d.object(forKey: "videosMuted") as? Bool ?? false }
+        set { d.set(newValue, forKey: "videosMuted") }
+    }
 }
 
 enum AppInfo {

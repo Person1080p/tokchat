@@ -14,10 +14,11 @@ enum WebScripts {
     struct Options {
         var phoneLayout: Bool
         var layoutFixes: Bool
+        var videosMuted: Bool = false
     }
 
     static func bootstrap(_ o: Options) -> String {
-        "window.__tokchatConfig = { phone: \(o.phoneLayout), fixes: \(o.layoutFixes), css: \(jsString(css)) };\n" + main
+        "window.__tokchatConfig = { phone: \(o.phoneLayout), fixes: \(o.layoutFixes), muted: \(o.videosMuted), css: \(jsString(css)) };\n" + main
     }
 
     /// A JavaScript string literal (JSON is valid JS).
@@ -613,10 +614,18 @@ enum WebScripts {
           v.addEventListener('error', tryRefresh);
           v.addEventListener('play', () => { play.style.display = 'none'; });
           v.addEventListener('pause', () => { if (!v.controls) play.style.display = 'flex'; });
+          v.addEventListener('volumechange', () => {
+            if (!v.controls) return;
+            const m = !!(v.muted || v.volume === 0);
+            if (m !== cfg.muted) {
+              cfg.muted = m;
+              post({ type: 'mute', muted: m });
+            }
+          });
           card.addEventListener('click', (e) => {
             if (v.controls) return;
             e.stopPropagation();
-            v.muted = false; v.controls = true; play.style.display = 'none';
+            v.muted = !!cfg.muted; v.controls = true; play.style.display = 'none';
             v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
           });
           card.append(v, play);
@@ -1685,6 +1694,7 @@ enum WebScripts {
           if (sc) sc.scrollTop = Math.max(0, Number(y) || 0);
         },
         replyInfo, reply, openConversation, stats, go, closeMenu: () => closeMenu(),
+        setMuted(m) { cfg.muted = !!m; },
         resendConversations() { lastConvs = ''; sentAvatars.clear(); sendConversations(); },
         diag,
       };
