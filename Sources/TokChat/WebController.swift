@@ -32,7 +32,7 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScrip
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()  // persistent: stays signed in
         config.allowsInlineMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = []
+        config.mediaTypesRequiringUserActionForPlayback = .all
         config.allowsPictureInPictureMediaPlayback = false
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         webView = WKWebView(frame: .zero, configuration: config)

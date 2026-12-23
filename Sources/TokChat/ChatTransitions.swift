@@ -11,6 +11,9 @@ import WebKit
 final class MainWebContainer: UIView, UIGestureRecognizerDelegate {
     let webView: WKWebView
     weak var controller: WebController?
+    /// Global-coordinate frame of the visible floating BottomBar; touches inside it never hit the web view
+    /// (prevents Liquid Glass buttons from leaking taps through to WKWebView underneath).
+    var barCutout: CGRect = .zero
 
     private enum Phase { case idle, opening, closing, swiping, reopening, animating }
     private var phase = Phase.idle
@@ -180,6 +183,15 @@ final class MainWebContainer: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard super.point(inside: point, with: event) else { return false }
+        if !barCutout.isEmpty, window != nil {
+            let local = convert(barCutout, from: nil).insetBy(dx: -4, dy: -4)
+            if local.contains(point) { return false }
+        }
+        return true
+    }
+
     override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         guard g is UIScreenEdgePanGestureRecognizer else { return super.gestureRecognizerShouldBegin(g) }
         return phase == .idle && controller?.model?.chatOpen == true
@@ -189,12 +201,16 @@ final class MainWebContainer: UIView, UIGestureRecognizerDelegate {
 /// Puts the app's one main web view, in its transition container, on screen.
 struct MainWebHost: UIViewRepresentable {
     let controller: WebController
+    var barCutout: CGRect = .zero
     func makeUIView(context: Context) -> MainWebContainer {
         let c = MainWebContainer(webView: controller.webView)
         c.controller = controller
+        c.barCutout = barCutout
         controller.container = c
         return c
     }
-    func updateUIView(_ uiView: MainWebContainer, context: Context) {}
+    func updateUIView(_ uiView: MainWebContainer, context: Context) {
+        uiView.barCutout = barCutout
+    }
 }
 #endif

@@ -208,6 +208,28 @@ enum WebScripts {
       const root = document.documentElement;
       const post = (m) => { try { window.webkit.messageHandlers.tokchat.postMessage(m); } catch (e) {} };
 
+      // Never let TikTok's desktop hover-previews or hidden feed/modal players autoplay or hijack iOS's fullscreen
+      // AVPlayerViewController in the main web view (all videos open in TokChat's own player sheet; only TokChat's
+      // inline DM video cards play here).
+      const origPlay = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        if (this.tagName === 'VIDEO' && !this.closest('.tc-dmvid')) {
+          try { this.pause(); } catch (e) {}
+          return Promise.resolve();
+        }
+        this.playsInline = true;
+        this.setAttribute('playsinline', '');
+        return origPlay.apply(this, arguments);
+      };
+      for (const fn of ['webkitEnterFullscreen', 'webkitEnterFullScreen']) {
+        const orig = HTMLVideoElement.prototype[fn];
+        if (typeof orig === 'function') {
+          HTMLVideoElement.prototype[fn] = function () {
+            if (this.closest('.tc-dmvid')) return orig.apply(this, arguments);
+          };
+        }
+      }
+
       const FEED = new Set(['/', '/foryou', '/following', '/friends', '/explore', '/live']);
       const FEED_PREFIX = ['/live/', '/foryou/', '/explore/'];
       function kind(href) {
@@ -1228,12 +1250,13 @@ enum WebScripts {
         post({ type: 'convs', items: payload });
       }
 
-      // iOS turns the first tap into a hover when the page reveals something on hover (TikTok's ⋯ on each chat row),
-      // and the click only comes on a second tap. In the chat list, hover events are kept from the page; in the
-      // list or chat pane, a tap that still produced no click is clicked for.
+      // iOS turns the first tap into a hover when the page reveals something on hover (TikTok's ⋯ on each chat row,
+      // and profile/search video tile hover-previews), so the click only comes on a second tap or starts a preview.
+      // Hover events are kept from the chat list and video/photo tiles; a tap that still produced no click is clicked for.
       const inList = (el) => { const l = root.classList.contains('tc-msg') && findList(); return !!(l && el && l.contains(el)); };
+      const inVideoTile = (el) => !!(el && el.closest && el.closest('[data-e2e*="post-item"], [data-e2e*="video-item"], a[href*="/video/"], a[href*="/photo/"]'));
       for (const ev of ['mouseover', 'mouseenter', 'pointerover', 'pointerenter']) {
-        window.addEventListener(ev, (e) => { if (inList(e.target)) e.stopImmediatePropagation(); }, true);
+        window.addEventListener(ev, (e) => { if (inList(e.target) || inVideoTile(e.target)) e.stopImmediatePropagation(); }, true);
       }
       let tap = null;
       window.addEventListener('touchstart', (e) => {
@@ -1247,7 +1270,7 @@ enum WebScripts {
       window.addEventListener('touchend', () => {
         const t = tap; tap = null;
         if (!t || t.moved || Date.now() - t.at > 600 || !(t.el instanceof Element)) return;
-        if (!t.el.closest('[data-tc="pane"]') || t.el.closest('input, textarea, [contenteditable="true"], video')) return;
+        if ((!t.el.closest('[data-tc="pane"]') && !inVideoTile(t.el)) || t.el.closest('input, textarea, [contenteditable="true"], video')) return;
         let clicked = false;
         const saw = () => { clicked = true; };
         window.addEventListener('click', saw, true);

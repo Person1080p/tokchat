@@ -8,14 +8,17 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @State private var keyboardUp = false
     @State private var searchText = ""
+    @State private var barFrame: CGRect = .zero
 
     var body: some View {
         @Bindable var model = model
+        let barHidden = keyboardUp || model.chatOpen
         ZStack(alignment: .bottom) {
             ZStack(alignment: .top) {
                 // Full height: the chat list scrolls under the floating tab bar (the page pads its end).
-                MainWebHost(controller: model.web)
+                MainWebHost(controller: model.web, barCutout: barHidden ? .zero : barFrame)
                     .ignoresSafeArea(.container, edges: .bottom)
+                    .allowsHitTesting(!model.showSettings && !model.showSearch)
                 if model.cachedListMounted {
                     CachedChatListView(
                         chats: model.cachedChats,
@@ -47,8 +50,7 @@ struct RootView: View {
             }
             // Always in the tree, moved away when hidden: a glass view removed with a transition can stay on
             // screen (seen on iOS 27), so the bar is slid off and faded instead.
-            let barHidden = keyboardUp || model.chatOpen
-            BottomBar()
+            BottomBar(onBarFrame: { barFrame = $0 })
                 .offset(y: barHidden ? 120 : 0)
                 .opacity(barHidden ? 0 : 1)
                 .allowsHitTesting(!barHidden)
@@ -120,6 +122,7 @@ struct RootView: View {
 
 struct BottomBar: View {
     @Environment(AppModel.self) private var model
+    var onBarFrame: (CGRect) -> Void = { _ in }
     static let height: CGFloat = 58
     /// The home indicator's height on this device (0 on a home-button iPhone).
     static var homeInset: CGFloat {
@@ -141,6 +144,14 @@ struct BottomBar: View {
         .padding(.horizontal, 6)
         .frame(height: Self.height)
         .glassCapsule(interactive: true)
+        .contentShape(Capsule())
+        .background(
+            GeometryReader { g in
+                Color.clear
+                    .onAppear { onBarFrame(g.frame(in: .global)) }
+                    .onChange(of: g.frame(in: .global)) { _, frame in onBarFrame(frame) }
+            }
+        )
         .padding(.horizontal, 18)
         .padding(.bottom, Self.bottomPadding)
         .ignoresSafeArea(.container, edges: .bottom)
